@@ -6,6 +6,7 @@
  */
 
 import { stat } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import {
   loadDingTalkGatewayConfig,
   resolveDingTalkConnectorEnvironment,
@@ -81,6 +82,20 @@ export interface DingTalkDoctorResult {
   readonly config?: Record<string, unknown>
 }
 
+function checkDingTalkSdk(): DingTalkDoctorCheck {
+  try {
+    createRequire(import.meta.url).resolve('dingtalk-stream')
+    return { id: 'dingtalk_sdk', status: 'ok', message: 'dingtalk-stream SDK is installed' }
+  } catch {
+    return {
+      id: 'dingtalk_sdk',
+      status: 'error',
+      code: 'dingtalk_sdk_missing',
+      message: 'dingtalk-stream SDK is not installed; run pnpm install --frozen-lockfile in the connector environment',
+    }
+  }
+}
+
 async function checkPath(id: string, path: string, kind: 'socket' | 'token'): Promise<DingTalkDoctorCheck> {
   try {
     const info = await stat(path)
@@ -143,6 +158,7 @@ export async function doctorDingTalkGateway(
     checks.push({ id: 'config', status: 'error', code, message: error instanceof Error ? error.message : String(error) })
     return { ok: false, checks }
   }
+  checks.push(checkDingTalkSdk())
   checks.push(await checkPath('she_socket', checked.config.she.socketPath, 'socket'))
   checks.push(await checkPath('she_token', checked.config.she.tokenFile, 'token'))
   if (checked.config.dingtalk.healthPort === undefined) {

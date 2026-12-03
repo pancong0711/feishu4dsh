@@ -24,6 +24,7 @@ describe('connector event mapping', () => {
       eventId: 'om_event_1',
       eventType: 'message',
       occurredAt: 1234,
+      replyTarget: { platform: 'feishu', chatId: 'oc_test', messageId: 'om_message_1' },
       extensions: {
         connector: {
           connectorId: 'feishu-owner',
@@ -53,6 +54,7 @@ describe('connector event mapping', () => {
       eventId: 'msg-1',
       eventType: 'message',
       occurredAt: 5678,
+      replyTarget: { platform: 'dingtalk', conversationId: 'cid-1', messageId: 'msg-1' },
     })
     const command = commandInvocationFromDingTalk({ ...base, rawCommand: '/help' })
     expect(command).toMatchObject({

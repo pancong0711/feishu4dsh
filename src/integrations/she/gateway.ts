@@ -103,6 +103,12 @@ function withConnectorMeta<T extends { readonly extensions?: Readonly<Record<str
     occurredAt: input.occurredAt,
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
   }, eventType, fallbackEventId)
+  const replyTarget = {
+    platform: 'feishu',
+    chatId: input.chatId,
+    ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+    ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+  }
   return {
     ...event,
     schema: meta.schema,
@@ -112,9 +118,10 @@ function withConnectorMeta<T extends { readonly extensions?: Readonly<Record<str
     eventType: meta.eventType,
     occurredAt: meta.occurredAt,
     capabilities: meta.capabilities,
+    replyTarget,
     extensions: {
       ...event.extensions,
-      ...connectorExtensionOf(meta, identity),
+      ...connectorExtensionOf(meta, identity, replyTarget),
     },
   }
 }

@@ -284,13 +284,15 @@ SHE 数据库或 agent prompt。
   "eventType": "message",
   "occurredAt": 1790000000000,
   "capabilities": ["text.inbound", "text.outbound"],
+  "replyTarget": { "platform": "feishu", "chatId": "oc_xxx", "messageId": "om_xxx" },
   "extensions": {
     "connector": {
       "connectorId": "feishu-owner",
       "channel": "feishu",
       "eventId": "om_xxx",
       "eventType": "message",
-      "occurredAt": 1790000000000
+      "occurredAt": 1790000000000,
+      "replyTarget": { "platform": "feishu", "chatId": "oc_xxx", "messageId": "om_xxx" }
     }
   }
 }

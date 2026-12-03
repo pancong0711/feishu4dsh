@@ -74,6 +74,11 @@ function withConnectorMeta<T extends { readonly extensions?: Readonly<Record<str
     occurredAt: input.occurredAt,
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
   }, eventType, fallbackEventId)
+  const replyTarget = {
+    platform: 'dingtalk',
+    conversationId: input.conversationId,
+    ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+  }
   return {
     ...event,
     schema: meta.schema,
@@ -83,9 +88,10 @@ function withConnectorMeta<T extends { readonly extensions?: Readonly<Record<str
     eventType: meta.eventType,
     occurredAt: meta.occurredAt,
     capabilities: meta.capabilities,
+    replyTarget,
     extensions: {
       ...event.extensions,
-      ...connectorExtensionOf(meta, identity),
+      ...connectorExtensionOf(meta, identity, replyTarget),
     },
   }
 }

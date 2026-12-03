@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   checkDingTalkConfig,
   DingTalkCliError,
+  doctorDingTalkGateway,
   parseDingTalkCliArgs,
 } from '../src/platforms/dingtalk/index.js'
 
@@ -43,6 +44,16 @@ describe('DingTalk headless CLI', () => {
       connectorId: 'dingtalk-support',
       dingtalk: { clientSecretConfigured: true },
     })
+  })
+
+  it('doctor reports the optional DingTalk SDK check explicitly', async () => {
+    const result = await doctorDingTalkGateway({
+      DINGTALK_CLIENT_ID: 'client-id',
+      DINGTALK_CLIENT_SECRET: ['client', 'secret'].join('-'),
+      SHE_CONTROL_SOCKET: '/tmp/she.sock',
+      SHE_TOKEN_FILE: '/tmp/she.token',
+    })
+    expect(result.checks.some(check => check.id === 'dingtalk_sdk')).toBe(true)
   })
 
   it('refuses group/world-readable env files', async () => {

@@ -129,6 +129,7 @@ export function newConnectorEventId(): string {
 export function connectorExtensionOf(
   meta: ConnectorEventMeta,
   identity: ConnectorIdentity,
+  replyTarget?: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
   return {
     connector: {
@@ -140,6 +141,7 @@ export function connectorExtensionOf(
       occurredAt: meta.occurredAt,
       capabilities: meta.capabilities,
       ...(identity.instanceLabel === undefined ? {} : { instanceLabel: identity.instanceLabel }),
+      ...(replyTarget === undefined ? {} : { replyTarget }),
     },
   }
 }

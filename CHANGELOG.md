@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.24.1 (2026-12-03)
+
+**SHE 多 Connector 契约对齐补丁**
+
+- 入站事件新增顶层 `replyTarget`（Feishu: chat/message/thread；DingTalk:
+  conversation/message），同时写入 `extensions.connector.replyTarget`；
+  不包含 DingTalk sessionWebhook 原文。
+- DingTalk `--doctor-json` 增加 `dingtalk_sdk` 检查；SDK 缺失时返回稳定错误
+  `dingtalk_sdk_missing`，不再等到启动阶段才发现。
+- 钉钉 connector 继续以 SHE 文本闭环为当前重点；dingtalk4dsh DSH parity 暂缓，
+  不在本轮扩大卡片/文件/审批范围。
+- 验证：`tsc -b` ✓，Vitest **43 files / 476 tests** ✓。
+
 ## 0.24.0 (2026-12-03)
 
 **多 Connector 基础 + 钉钉 DSH/SHE 双向复用**
