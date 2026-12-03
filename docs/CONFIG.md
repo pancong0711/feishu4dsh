@@ -258,6 +258,10 @@ dingtalk4dsh-gateway --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 | `DINGTALK_ALLOWED_CONVERSATION_IDS` | 空 | conversation id 白名单，逗号分隔 |
 | `DINGTALK_HEALTH_PORT` | 未启用 | 可选 `127.0.0.1` 状态端口 |
 | `DINGTALK4DSH_ENV_FILE` | 未设置 | 可选 0600 env 文件绝对路径；也可用 `--env-file` |
+| `DINGTALK4DSH_PROGRESS_MODE` | `collapse` | `collapse` / `compact` / `verbose`；DingTalk 文本首期只发终态摘要 |
+| `DINGTALK4DSH_PROGRESS_HISTORY_LIMIT` | `50` | 折叠历史上限（>=1） |
+| `DINGTALK4DSH_PROGRESS_THROTTLE_MS` | `500` | 状态更新节流（>=0） |
+| `DINGTALK4DSH_TASK_STATE_DIR` | cursor 同目录 `tasks/` | TaskFoldState 持久化目录 |
 | `SHE_CONTROL_SOCKET` / `SHE_TOKEN_FILE` / `SHE_TIMEOUT_MS` | 同飞书 | SHE gateway.v1 连接 |
 | `DINGTALK_SHE_CURSOR_FILE` | `$XDG_STATE_HOME/dingtalk4dsh/she-events.cursor` | 事件游标，0600 原子写 |
 
@@ -274,6 +278,14 @@ dingtalk4dsh-gateway --status-json --env-file ~/.config/dingtalk4dsh/dingtalk4ds
 图片、reaction 和主动推送不声明支持；收到不支持的 RenderIntent 时返回可读文本或明确
 错误，不静默丢弃。`sessionWebhook` 只在 connector 内存中用于回复，不写入状态、日志、
 SHE 数据库或 agent prompt。
+
+DingTalk 同样复用 SHE 任务折叠核心，但首期文本能力不支持消息更新，因此：
+
+- accepted/progress/tool/reasoning 只进入内存 TaskFoldState，不逐条发消息；
+- 终态发送一条紧凑状态摘要；
+- 最终正文只发送一次；
+- final artifact 无文件能力时发送一次明确降级提示；
+- `DINGTALK4DSH_PROGRESS_MODE=verbose` 保留逐事件调试行为。
 
 
 ### 任务进度折叠（Feishu SHE 模式）

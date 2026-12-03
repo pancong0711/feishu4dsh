@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.26.0 (2026-12-03)
+
+**DingTalk SHE 任务进度折叠**
+
+- 复用 Feishu 的 `TaskFoldState` / `TaskFoldController` / 持久化与事件幂等核心；
+- 新增 `TaskFoldRenderer.canUpdateStatus`：DingTalk 首期文本能力不更新状态消息，
+  只在终态发送一条紧凑状态摘要；Feishu 保持可更新状态卡；
+- DingTalk adapter 新增 `renderTaskProgress` 文本 fallback；
+- DingTalk connector 接入 `FileSheEventCursorStore` + `FileTaskFoldStore`；
+- DingTalk 增加 `DINGTALK4DSH_PROGRESS_MODE` / `DINGTALK4DSH_PROGRESS_HISTORY_LIMIT`
+  / `DINGTALK4DSH_PROGRESS_THROTTLE_MS` / `DINGTALK4DSH_TASK_STATE_DIR`；
+- 一次正常任务最多发送：终态状态摘要一次、最终正文一次；中间 accepted/progress/tool
+  不再逐条发消息；final artifact 在 DingTalk 无文件能力时明确降级；
+- 为后续 WeChat/WeCom 复用同一 TaskFold core + 平台 renderer 留出边界。
+- 验证：`tsc -b` ✓，Vitest **48 files / 500 tests** ✓。
+
 ## 0.25.0 (2026-12-03)
 
 **SHE 任务进度折叠与回复目标**

@@ -95,7 +95,7 @@ bash scripts/install-user-services.sh --enable
 | 服务信息 | `/info` 只读展示插件版本、传输、工作区与 service/journal 命令 |
 | i18n | `locale: auto` 自动跟随读者语言 |
 | SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；不需要 `/she` |
-| 任务进度折叠 | SHE 任务按 taskId 聚合到一张状态卡，历史过程折叠；最终正文/final artifact 各发送一次；`collapse/compact/verbose` 可选 |
+| 任务进度折叠 | SHE 任务按 taskId 聚合；Feishu 用可更新状态卡，DingTalk 首期用终态文本摘要；最终正文/final artifact 各发送一次 |
 | 多平台选择 | `channel: feishu`（默认）/ `channel: dingtalk`；同一套 connector identity、capability、状态和 DSH/SHE backend |
 | 钉钉文本 | DSH 与 SHE 均可接入 DingTalk Stream Mode；首期文本/Markdown 双向，卡片/文件/审批后续补齐 |
 

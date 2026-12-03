@@ -23,6 +23,10 @@ describe('DingTalk connector config', () => {
       DINGTALK_ALLOWED_SENDER_IDS: 'staff-1, staff-2',
       DINGTALK_ALLOWED_CONVERSATION_IDS: 'cid-1',
       DINGTALK_HEALTH_PORT: '9092',
+      DINGTALK4DSH_PROGRESS_MODE: 'compact',
+      DINGTALK4DSH_PROGRESS_HISTORY_LIMIT: '25',
+      DINGTALK4DSH_PROGRESS_THROTTLE_MS: '750',
+      DINGTALK4DSH_TASK_STATE_DIR: '/tmp/dingtalk-tasks',
       SHE_TIMEOUT_MS: '12000',
     })
     expect(config).toMatchObject({
@@ -43,6 +47,10 @@ describe('DingTalk connector config', () => {
         timeoutMs: 12000,
       },
       cursorFile: join('/tmp/dingtalk-home', '.local', 'state', 'dingtalk4dsh', 'she-events.cursor'),
+      taskStateDir: '/tmp/dingtalk-tasks',
+      progressMode: 'compact',
+      progressHistoryLimit: 25,
+      progressThrottleMs: 750,
     })
   })
 
@@ -54,5 +62,15 @@ describe('DingTalk connector config', () => {
     })).toThrow(/boolean/)
     expect(defaultDingTalkCursorFile({ XDG_STATE_HOME: '/tmp/state' }))
       .toBe('/tmp/state/dingtalk4dsh/she-events.cursor')
+    expect(() => loadDingTalkGatewayConfig({
+      DINGTALK_CLIENT_ID: 'id',
+      DINGTALK_CLIENT_SECRET: 'secret',
+      DINGTALK4DSH_PROGRESS_MODE: 'loud',
+    })).toThrow(/PROGRESS_MODE/)
+    expect(() => loadDingTalkGatewayConfig({
+      DINGTALK_CLIENT_ID: 'id',
+      DINGTALK_CLIENT_SECRET: 'secret',
+      DINGTALK4DSH_TASK_STATE_DIR: 'relative',
+    })).toThrow(/TASK_STATE_DIR/)
   })
 })

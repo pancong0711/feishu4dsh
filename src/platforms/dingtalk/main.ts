@@ -33,6 +33,8 @@ import {
 } from '../status-server.js'
 import { redactJsonValue, redactText, secretValuesOf } from '../redaction.js'
 import type { SheRuntimeStartResult } from '../../integrations/she/runtime.js'
+import { FileSheEventCursorStore } from '../../integrations/she/events.js'
+import { FileTaskFoldStore } from '../../integrations/she/task-fold.js'
 
 const connectorVersion: string = (
   createRequire(import.meta.url)('../../../package.json') as { version?: string }
@@ -156,6 +158,8 @@ export async function runDingTalkGateway(
         clientSecret: config.dingtalk.clientSecret,
         report,
       }),
+      cursorStore: new FileSheEventCursorStore(config.cursorFile),
+      taskFoldStore: new FileTaskFoldStore(config.taskStateDir),
     })
 
   let statusServer: RunningConnectorStatusServer | undefined

@@ -22,6 +22,8 @@ import {
 } from './task-fold.js'
 
 export interface TaskFoldRenderer {
+  /** False when the platform can only send, not update, a status message. */
+  readonly canUpdateStatus: boolean
   renderStatus(
     target: RenderTarget,
     view: TaskProgressView,
@@ -120,7 +122,11 @@ export class TaskFoldController {
     }
 
     const hasTerminalOutput = result.finalText !== undefined || result.finalArtifacts.length > 0
-    if (result.statusUpdate && !hasTerminalOutput) {
+    const view = taskFoldView(result.state)
+    const mustSendStatus = hasTerminalOutput || terminalStatus(view) || view.status === 'needs_attention'
+    if (mustSendStatus) {
+      await this.flushStatusNow(event.taskId)
+    } else if (result.statusUpdate && this.options.renderer.canUpdateStatus) {
       if (result.state.statusCardMessageId === undefined) {
         await this.flushStatusNow(event.taskId)
       } else {
@@ -129,7 +135,6 @@ export class TaskFoldController {
     }
 
     if (hasTerminalOutput) {
-      await this.flushStatusNow(event.taskId)
       if (result.finalText !== undefined && !result.state.finalTextSent) {
         try {
           await this.options.renderer.renderFinalText(result.state.target, result.finalText, result.state)

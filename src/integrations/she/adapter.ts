@@ -47,6 +47,8 @@ export interface SheGatewayAdapter {
   start(sink: SheGatewayInboundSink): Promise<void>
   render(target: RenderTarget, intent: RenderIntent): Promise<SheRenderReceipt>
   onTaskEvent?(event: GatewayTaskEvent): Promise<void>
+  /** True when renderTaskProgress can patch an existing status message. */
+  readonly canUpdateTaskProgress?: boolean
   /** Optional platform-specific task status card (Feishu implements this). */
   renderTaskProgress?(
     target: RenderTarget,
@@ -98,6 +100,7 @@ export interface FeishuSheAdapterOptions {
 /** Feishu-side adapter implementation used by the optional SHE runtime. */
 export class FeishuSheAdapter implements SheGatewayAdapter {
   readonly descriptor: SheGatewayAdapter['descriptor']
+  readonly canUpdateTaskProgress = true
   private sink: SheGatewayInboundSink | undefined
   private readonly now: () => number
 

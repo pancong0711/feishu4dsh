@@ -16,6 +16,7 @@ import type { SheEventCursorStore } from '../../integrations/she/events.js'
 import { DingTalkChannelAdapter } from './adapter.js'
 import type { DingTalkInboundMessage, DingTalkTransport } from './types.js'
 import type { DingTalkGatewayConfig } from './config.js'
+import type { TaskFoldStore } from '../../integrations/she/task-fold.js'
 
 export interface DingTalkGatewayHealth extends ConnectorStatusV1 {
   readonly connector: 'dingtalk4dsh'
@@ -30,6 +31,7 @@ export interface DingTalkGatewayOptions {
   readonly transport?: DingTalkTransport
   readonly createClient?: (config: DingTalkGatewayConfig['she']) => Promise<SheRuntimeClient>
   readonly cursorStore?: SheEventCursorStore
+  readonly taskFoldStore?: TaskFoldStore
 }
 
 function isAllowed(
@@ -88,7 +90,11 @@ export class DingTalkSheGateway {
       adapter: this.adapter,
       createClient: async config => await createClient(config),
       requiredCapabilities: ['text.inbound', 'text.outbound'],
+      progressMode: options.config.progressMode ?? 'collapse',
+      ...(options.config.progressHistoryLimit === undefined ? {} : { taskFoldHistoryLimit: options.config.progressHistoryLimit }),
+      ...(options.config.progressThrottleMs === undefined ? {} : { taskFoldThrottleMs: options.config.progressThrottleMs }),
       ...(options.cursorStore === undefined ? {} : { cursorStore: options.cursorStore }),
+      ...(options.taskFoldStore === undefined ? {} : { taskFoldStore: options.taskFoldStore }),
       onError: error => options.report(
         `dingtalk4dsh: SHE error: ${error instanceof Error ? error.message : String(error)}`,
       ),

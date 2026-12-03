@@ -19,6 +19,8 @@ import type {
   SheRenderReceipt,
 } from '../../integrations/she/adapter.js'
 import type { ConnectorCapability } from '../../connector/capabilities.js'
+import { taskProgressFallbackText } from '../../integrations/she/task-progress-card.js'
+import type { TaskProgressMode, TaskProgressView } from '../../integrations/she/task-fold.js'
 import { renderIntentAsText } from '../../integrations/she/text-render.js'
 import {
   commandInvocationFromDingTalk,
@@ -64,6 +66,8 @@ const DINGTALK_CAPABILITIES: readonly ConnectorCapability[] = [
 
 export class DingTalkChannelAdapter implements SheGatewayAdapter {
   readonly descriptor: SheGatewayAdapter['descriptor']
+  /** DingTalk first phase only sends text; it cannot patch a status message. */
+  readonly canUpdateTaskProgress = false
   private sink: SheGatewayInboundSink | undefined
   private readonly now: () => number
 
@@ -130,6 +134,31 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
 
   async onTaskEvent(event: Parameters<NonNullable<SheGatewayAdapter['onTaskEvent']>>[0]): Promise<void> {
     await this.options.onTaskEvent?.(event)
+  }
+
+  /**
+   * Text-only task progress fallback.
+   *
+   * The shared fold controller calls this only for terminal / needs_attention
+   * states when `canUpdateTaskProgress=false`; intermediate events remain in
+   * memory instead of becoming individual chat messages.
+   */
+  async renderTaskProgress(
+    target: RenderTarget,
+    view: TaskProgressView,
+    _mode: Exclude<TaskProgressMode, 'verbose'>,
+  ): Promise<SheRenderReceipt> {
+    const delivered = await this.options.port.sendText(
+      sendTargetOf(target),
+      taskProgressFallbackText(view),
+      false,
+    )
+    return {
+      renderId: `task:${view.taskId}:status`,
+      sequence: view.lastSequence,
+      deliveredAt: this.now(),
+      ...(delivered?.messageId === undefined ? {} : { messageId: delivered.messageId }),
+    }
   }
 
   async stop(): Promise<void> {

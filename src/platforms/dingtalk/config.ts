@@ -8,7 +8,7 @@
  */
 
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import {
   resolveSheIntegrationConfig,
   type SheIntegrationConfig,
@@ -18,6 +18,7 @@ import {
   resolveConnectorEnvironmentAt,
   type ResolvedConnectorEnvironment,
 } from '../env-file.js'
+import type { TaskProgressMode } from '../../integrations/she/task-fold.js'
 
 export interface DingTalkGatewayConfig {
   readonly connector: 'dingtalk4dsh'
@@ -36,6 +37,10 @@ export interface DingTalkGatewayConfig {
   }
   readonly she: SheIntegrationConfig
   readonly cursorFile: string
+  readonly taskStateDir: string
+  readonly progressMode?: TaskProgressMode
+  readonly progressHistoryLimit?: number
+  readonly progressThrottleMs?: number
 }
 
 export class DingTalkConfigError extends Error {
@@ -94,6 +99,19 @@ export function defaultDingTalkCursorFile(
   return join(env.HOME?.trim() || homedir(), '.local', 'state', 'dingtalk4dsh', 'she-events.cursor')
 }
 
+function progressModeOf(env: Record<string, string | undefined>): TaskProgressMode {
+  const raw = valueOf(env, 'DINGTALK4DSH_PROGRESS_MODE') ?? 'collapse'
+  if (raw === 'collapse' || raw === 'compact' || raw === 'verbose') return raw
+  throw new DingTalkConfigError('DINGTALK4DSH_PROGRESS_MODE must be collapse, compact or verbose')
+}
+
+function absolutePathOf(env: Record<string, string | undefined>, key: string): string | undefined {
+  const value = valueOf(env, key)
+  if (value === undefined) return undefined
+  if (!isAbsolute(value)) throw new DingTalkConfigError(`${key} must be an absolute path`)
+  return value
+}
+
 function cursorFileOf(env: Record<string, string | undefined>): string {
   const value = valueOf(env, 'DINGTALK_SHE_CURSOR_FILE')
   const path = value === undefined ? defaultDingTalkCursorFile(env) : value
@@ -123,6 +141,10 @@ export function loadDingTalkGatewayConfig(
   }, env)
   const healthPort = positiveInteger(env, 'DINGTALK_HEALTH_PORT', 1)
   const robotCode = valueOf(env, 'DINGTALK_ROBOT_CODE')
+  const cursorFile = cursorFileOf(env)
+  const taskStateDir = absolutePathOf(env, 'DINGTALK4DSH_TASK_STATE_DIR') ?? join(dirname(cursorFile), 'tasks')
+  const progressHistoryLimit = positiveInteger(env, 'DINGTALK4DSH_PROGRESS_HISTORY_LIMIT', 1) ?? 50
+  const progressThrottleMs = positiveInteger(env, 'DINGTALK4DSH_PROGRESS_THROTTLE_MS', 0) ?? 500
   return {
     connector: 'dingtalk4dsh',
     connectorId: valueOf(env, 'DINGTALK_CONNECTOR_ID') ?? 'dingtalk4dsh',
@@ -137,7 +159,11 @@ export function loadDingTalkGatewayConfig(
       ...(healthPort === undefined ? {} : { healthPort }),
     },
     she,
-    cursorFile: cursorFileOf(env),
+    cursorFile,
+    taskStateDir,
+    progressMode: progressModeOf(env),
+    progressHistoryLimit,
+    progressThrottleMs,
   }
 }
 
@@ -187,5 +213,9 @@ export function safeDingTalkConfigSummary(
       timeoutMs: config.she.timeoutMs,
     },
     cursorFile: config.cursorFile,
+    taskStateDir: config.taskStateDir,
+    progressMode: config.progressMode ?? 'collapse',
+    progressHistoryLimit: config.progressHistoryLimit ?? 50,
+    progressThrottleMs: config.progressThrottleMs ?? 500,
   }
 }

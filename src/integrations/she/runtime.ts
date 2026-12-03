@@ -217,6 +217,7 @@ export class SheIntegrationRuntime {
     this.progressMode = options.progressMode ?? 'collapse'
     if (this.progressMode !== 'verbose') {
       const renderer: TaskFoldRenderer = {
+        canUpdateStatus: this.options.adapter.canUpdateTaskProgress === true,
         renderStatus: async (target, view, mode, messageId) => {
           if (this.options.adapter.renderTaskProgress === undefined) {
             throw new Error('adapter does not implement task progress rendering')

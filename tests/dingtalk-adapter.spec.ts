@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { makeCapabilitySet } from '@she/protocol'
+import { GATEWAY_V1_FIXTURES, makeCapabilitySet } from '@she/protocol'
 import { resolveAuthorization } from '../src/acl.js'
 import type { GatewayInboundEvent, RenderTarget } from '@she/protocol'
 import {
@@ -7,6 +7,7 @@ import {
   type DingTalkInboundMessage,
   type DingTalkRenderPort,
 } from '../src/platforms/dingtalk/index.js'
+import { reduceTaskFold, taskFoldView } from '../src/integrations/she/task-fold.js'
 
 function target(): RenderTarget {
   return {
@@ -81,5 +82,21 @@ describe('DingTalkChannelAdapter', () => {
       kind: 'approval', renderId: 'r3', sequence: 3, interactionId: 'i1', title: 'Approve file',
     })
     expect(output.sent[2]?.text).toContain('不支持 SHE 审批交互')
+  })
+})
+
+
+describe('DingTalk task progress fallback', () => {
+  it('sends one compact text status without claiming card update capability', async () => {
+    const output = port()
+    const adapter = new DingTalkChannelAdapter({ version: 'test', port: output, now: () => 456 })
+    const state = reduceTaskFold(undefined, GATEWAY_V1_FIXTURES.taskEvents[0]!, target(), { now: 10 }).state
+    const receipt = await adapter.renderTaskProgress(target(), taskFoldView(state), 'collapse')
+    expect(adapter.canUpdateTaskProgress).toBe(false)
+    expect(receipt).toMatchObject({ deliveredAt: 456, messageId: 'dt-1' })
+    expect(output.sent[0]).toMatchObject({ markdown: false })
+    expect(output.sent[0]?.text).toContain('任务 #1.1')
+    expect(output.sent[0]?.text).toContain('已接收')
+    expect(output.sent[0]?.text).toContain('排队 #1')
   })
 })

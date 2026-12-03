@@ -21,6 +21,7 @@ function renderer() {
   const immediate: string[] = []
   let nextCard = 0
   const impl: TaskFoldRenderer = {
+    canUpdateStatus: true,
     async renderStatus(_target, view) {
       statuses.push(view)
       nextCard += 1
@@ -128,6 +129,7 @@ describe('task fold controller', () => {
     const controller = new TaskFoldController({
       store: new MemoryTaskFoldStore(),
       renderer: {
+        canUpdateStatus: true,
         async renderStatus() {
           statusAttempts += 1
           throw new Error('patch failed')
@@ -193,5 +195,39 @@ describe('task fold restart idempotency', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+})
+
+
+describe('task fold controller without status update capability', () => {
+  it('suppresses intermediate status messages and sends only one terminal summary', async () => {
+    const statuses: TaskProgressView[] = []
+    const finals: string[] = []
+    const controller = new TaskFoldController({
+      store: new MemoryTaskFoldStore(),
+      renderer: {
+        canUpdateStatus: false,
+        async renderStatus(_target, view) {
+          statuses.push(view)
+        },
+        async renderFinalText(_target, text) {
+          finals.push(text)
+        },
+        async renderFinalArtifact() {},
+        async renderImmediate() {},
+      },
+      mode: 'collapse',
+      throttleMs: 100_000,
+      maxStatusAttempts: 1,
+    })
+    await controller.accept(events[0]!, target)
+    await controller.accept(events[1]!, target)
+    await controller.accept(events[2]!, target)
+    expect(statuses).toHaveLength(0)
+    await controller.accept(events[8]!, target)
+    expect(statuses).toHaveLength(1)
+    expect(statuses[0]?.status).toBe('completed')
+    expect(finals).toHaveLength(1)
+    await controller.stop()
   })
 })
