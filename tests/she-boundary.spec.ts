@@ -47,12 +47,15 @@ describe('SHE integration dependency boundary', () => {
     expect(all).not.toMatch(/from ['"]\.\.\/config\.js['"]/)
   })
 
-  it('declares only the public protocol/client SHE packages as dependencies', async () => {
+  it('keeps public SHE packages optional so the dsh plugin can install without them', async () => {
     const raw = await readFile(join(import.meta.dirname, '..', 'package.json'), 'utf8')
-    const pkg = JSON.parse(raw) as { dependencies?: Record<string, string> }
-    const sheDeps = Object.keys(pkg.dependencies ?? {}).filter(name => name.startsWith('@she/'))
-    expect(sheDeps.sort()).toEqual(['@she/client', '@she/protocol'])
-    expect(pkg.dependencies?.['@she/client']).toMatch(/v0\.1\.1-packages\.1\/she-client-0\.1\.2\.tgz$/)
-    expect(pkg.dependencies?.['@she/protocol']).toMatch(/v0\.1\.1-packages\.1\/she-protocol-0\.1\.1\.tgz$/)
+    const pkg = JSON.parse(raw) as {
+      dependencies?: Record<string, string>
+      optionalDependencies?: Record<string, string>
+    }
+    const requiredSheDeps = Object.keys(pkg.dependencies ?? {}).filter(name => name.startsWith('@she/'))
+    expect(requiredSheDeps).toEqual([])
+    expect(pkg.optionalDependencies?.['@she/client']).toMatch(/v0\.1\.1-packages\.1\/she-client-0\.1\.2\.tgz$/)
+    expect(pkg.optionalDependencies?.['@she/protocol']).toMatch(/v0\.1\.1-packages\.1\/she-protocol-0\.1\.1\.tgz$/)
   })
 })

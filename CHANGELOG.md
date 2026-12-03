@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.24.2 (2026-12-03)
+
+**dsh 插件兼容性加固**
+
+- 全库审计 v0.21.1（本机运行版）→ v0.24.2：飞书 DSH 主路径的入口、配置、bridge、
+  会话/工作区/模型/卡片/文件路径保持兼容；共有配置键值逐项一致。
+- `@she/client`、`@she/protocol`、`dingtalk-stream` 移到 `optionalDependencies`：
+  DSH 飞书插件即使这些可选依赖下载失败也可安装和启动；SHE/DingTalk 功能按需安装。
+- 新增 `tests/dsh-plugin-compat.spec.ts`：插件公开入口、legacy profile 配置、
+  默认 Feishu ChannelPort、依赖隔离和 runtime 根路径静态门禁。
+- 隔离 smoke：移除 `@she/*` 与 `dingtalk-stream` 后插件根模块仍可 import；
+  临时 DSH_HOME 使用真实 profile 跑 `--dump-config` 通过。
+- 文档：内部兼容性审计记录已归档（不随发布快照）。
+- 验证：`tsc -b` ✓，Vitest **44 files / 480 tests** ✓。
+
 ## 0.24.1 (2026-12-03)
 
 **SHE 多 Connector 契约对齐补丁**

@@ -17,6 +17,7 @@
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
+| 0.24.2 | 2026-12-03 | **dsh 插件兼容性加固**：v0.21.1→v0.24.2 全库审计、legacy 配置逐项一致、可选依赖隔离、无 SHE/DingTalk 依赖根入口 smoke、真实 profile `--dump-config`；44 files / 480 tests |
 | 0.24.1 | 2026-12-03 | **SHE 契约对齐补丁**：入站 replyTarget、extensions.connector.replyTarget、DingTalk SDK doctor 检查；当前重点为 SHE 文本闭环，dingtalk4dsh DSH parity 暂缓；43 files / 476 tests |
 | 0.24.0 | 2026-12-03 | **多 Connector 基础 + 钉钉 DSH/SHE 复用**：平台中立 ConnectorEvent/Identity/Capability/去重、connectorId/channel 隔离、统一 status additive 字段、钉钉 DSH ChannelPort 与 headless CLI/env/status、飞书默认不变；43 files / 475 tests |
 | Unreleased | 2026-11-27 | **R72 唯一飞书 gateway + SHE 直连模式**：channel-core 抽取、standalone `feishu4dsh-gateway`、普通消息无需 `/she`、artifact/file 审批发送、SHE packages.1（protocol 0.1.1/client 0.1.2）；SHE `/v1/messages` 与 message→task/topic 回执关联已完成；多 agent 路由另列 |
