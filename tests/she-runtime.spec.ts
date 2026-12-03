@@ -196,7 +196,19 @@ describe('SHE integration runtime', () => {
         cursor: 'evt:2',
         taskId: 'task-artifact',
         topicId: 'topic-artifact',
+        sequence: 2,
         artifact: { id: 'artifact-1', taskId: 'task-artifact', fileName: 'report.md', bytes: 6 },
+      },
+    }
+    const completedEvent: GatewayServerEvent = {
+      type: 'task',
+      event: {
+        ...GATEWAY_V1_FIXTURES.taskEvents[8]!,
+        eventId: 'event-artifact-done',
+        cursor: 'evt:3',
+        taskId: 'task-artifact',
+        topicId: 'topic-artifact',
+        sequence: 3,
       },
     }
     const client = fakeClient({
@@ -212,6 +224,7 @@ describe('SHE integration runtime', () => {
       async *events(options): AsyncIterable<GatewayServerEvent> {
         await eventReady
         yield artifactEvent
+        yield completedEvent
         await new Promise<void>(resolve => {
           if (options.signal?.aborted) resolve()
           else options.signal?.addEventListener('abort', () => resolve(), { once: true })
@@ -256,7 +269,19 @@ describe('SHE integration runtime', () => {
         cursor: 'evt:3',
         taskId: 'task-message',
         topicId: 'topic-message',
+        sequence: 2,
         artifact: { id: 'artifact-message', taskId: 'task-message', fileName: 'report.md', bytes: 6 },
+      },
+    }
+    const completedEvent: GatewayServerEvent = {
+      type: 'task',
+      event: {
+        ...GATEWAY_V1_FIXTURES.taskEvents[8]!,
+        eventId: 'event-message-artifact-done',
+        cursor: 'evt:4',
+        taskId: 'task-message',
+        topicId: 'topic-message',
+        sequence: 3,
       },
     }
     const client = fakeClient({
@@ -267,6 +292,7 @@ describe('SHE integration runtime', () => {
       async *events(options): AsyncIterable<GatewayServerEvent> {
         await eventReady
         yield artifactEvent
+        yield completedEvent
         await new Promise<void>(resolve => {
           if (options.signal?.aborted) resolve()
           else options.signal?.addEventListener('abort', () => resolve(), { once: true })
@@ -366,7 +392,19 @@ describe('SHE integration runtime', () => {
         cursor: 'evt:5',
         taskId: 'task-race',
         topicId: 'topic-race',
+        sequence: 2,
         artifact: { id: 'artifact-race', taskId: 'task-race', fileName: 'race.md', bytes: 5 },
+      },
+    }
+    const completedEvent: GatewayServerEvent = {
+      type: 'task',
+      event: {
+        ...GATEWAY_V1_FIXTURES.taskEvents[8]!,
+        eventId: 'event-race-completed',
+        cursor: 'evt:6',
+        taskId: 'task-race',
+        topicId: 'topic-race',
+        sequence: 3,
       },
     }
     const client = fakeClient({
@@ -379,6 +417,7 @@ describe('SHE integration runtime', () => {
       async *events(options): AsyncIterable<GatewayServerEvent> {
         eventYielded = true
         yield artifactEvent
+        yield completedEvent
         await new Promise<void>(resolve => {
           if (options.signal?.aborted) resolve()
           else options.signal?.addEventListener('abort', () => resolve(), { once: true })

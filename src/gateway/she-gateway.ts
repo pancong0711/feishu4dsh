@@ -32,6 +32,7 @@ import {
 } from '../integrations/she/index.js'
 import { strings } from '../strings.js'
 import type { SheGatewayConfig } from './config.js'
+import type { TaskFoldStore } from '../integrations/she/task-fold.js'
 import { statusErrorOf, type ConnectorStatusError, type ConnectorStatusV1, type ConnectorProcessState } from '../platforms/connector-status.js'
 import { FeishuFileApprovalBroker } from './approval.js'
 
@@ -54,6 +55,7 @@ export interface SheGatewayOptions {
   readonly core?: FeishuChannelCore
   readonly createClient?: (config: SheGatewayConfig['she']) => Promise<SheRuntimeClient>
   readonly cursorStore?: SheEventCursorStore
+  readonly taskFoldStore?: TaskFoldStore
 }
 
 function maskAccountId(value: string): string {
@@ -158,6 +160,16 @@ export class SheGateway {
           throw error
         }
       },
+      updateCard: async (messageId, cardObject) => {
+        try {
+          await this.core.port.updateCard(messageId, cardObject)
+          this.lastOutboundAt = Date.now()
+          this.transportError = null
+        } catch (error) {
+          this.transportError = statusErrorOf(error, 'feishu_card_update_failed', '检查飞书卡片更新权限与消息状态')
+          throw error
+        }
+      },
       ...(baseRenderPort.sendFile === undefined ? {} : {
         sendFile: async (target, artifact, bytes, caption, approval) => {
           try {
@@ -189,6 +201,10 @@ export class SheGateway {
       config: options.config.she,
       adapter,
       requiredCapabilities: ['text.inbound', 'text.outbound', 'markdown.outbound'],
+      progressMode: options.config.progressMode ?? 'collapse',
+      ...(options.config.progressHistoryLimit === undefined ? {} : { taskFoldHistoryLimit: options.config.progressHistoryLimit }),
+      ...(options.config.progressThrottleMs === undefined ? {} : { taskFoldThrottleMs: options.config.progressThrottleMs }),
+      ...(options.taskFoldStore === undefined ? {} : { taskFoldStore: options.taskFoldStore }),
       createClient: async config => {
         const client = await createClient(config)
         this.activeClient = client

@@ -19,6 +19,8 @@ import {
   type RenderTarget,
 } from '@she/protocol'
 import { renderIntent } from './render.js'
+import { taskProgressCard } from './task-progress-card.js'
+import type { TaskProgressMode, TaskProgressView } from './task-fold.js'
 
 /** Inbound command/interaction sink supplied by the integration runtime. */
 export interface SheGatewayInboundSink {
@@ -45,6 +47,13 @@ export interface SheGatewayAdapter {
   start(sink: SheGatewayInboundSink): Promise<void>
   render(target: RenderTarget, intent: RenderIntent): Promise<SheRenderReceipt>
   onTaskEvent?(event: GatewayTaskEvent): Promise<void>
+  /** Optional platform-specific task status card (Feishu implements this). */
+  renderTaskProgress?(
+    target: RenderTarget,
+    view: TaskProgressView,
+    mode: Exclude<TaskProgressMode, 'verbose'>,
+    messageId?: string,
+  ): Promise<SheRenderReceipt>
   stop(): Promise<void>
 }
 
@@ -59,6 +68,10 @@ export interface FeishuRenderPort {
     target: RenderTarget,
     cardObject: object,
   ): Promise<{ readonly messageId?: string } | void>
+  updateCard?(
+    messageId: string,
+    cardObject: object,
+  ): Promise<void>
   sendFile?(
     target: RenderTarget,
     artifact: ArtifactRef,
@@ -159,6 +172,34 @@ export class FeishuSheAdapter implements SheGatewayAdapter {
 
   async onTaskEvent(event: GatewayTaskEvent): Promise<void> {
     await this.options.onTaskEvent?.(event)
+  }
+
+  async renderTaskProgress(
+    target: RenderTarget,
+    view: TaskProgressView,
+    mode: Exclude<TaskProgressMode, 'verbose'>,
+    messageId?: string,
+  ): Promise<SheRenderReceipt> {
+    const cardObject = taskProgressCard(view, mode)
+    if (messageId !== undefined) {
+      if (this.options.port.updateCard === undefined) {
+        throw new Error('Feishu render port cannot update an existing task status card')
+      }
+      await this.options.port.updateCard(messageId, cardObject)
+      return {
+        renderId: `task:${view.taskId}:status`,
+        sequence: view.lastSequence,
+        deliveredAt: this.now(),
+        messageId,
+      }
+    }
+    const delivered = await this.options.port.sendCard(target, cardObject)
+    return {
+      renderId: `task:${view.taskId}:status`,
+      sequence: view.lastSequence,
+      deliveredAt: this.now(),
+      ...(delivered?.messageId === undefined ? {} : { messageId: delivered.messageId }),
+    }
   }
 
   async stop(): Promise<void> {

@@ -95,6 +95,7 @@ bash scripts/install-user-services.sh --enable
 | 服务信息 | `/info` 只读展示插件版本、传输、工作区与 service/journal 命令 |
 | i18n | `locale: auto` 自动跟随读者语言 |
 | SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；不需要 `/she` |
+| 任务进度折叠 | SHE 任务按 taskId 聚合到一张状态卡，历史过程折叠；最终正文/final artifact 各发送一次；`collapse/compact/verbose` 可选 |
 | 多平台选择 | `channel: feishu`（默认）/ `channel: dingtalk`；同一套 connector identity、capability、状态和 DSH/SHE backend |
 | 钉钉文本 | DSH 与 SHE 均可接入 DingTalk Stream Mode；首期文本/Markdown 双向，卡片/文件/审批后续补齐 |
 
@@ -127,6 +128,9 @@ feishu4dsh-gateway
 feishu4dsh-gateway --check-config --env-file ~/.config/feishu4dsh/feishu4dsh.env
 feishu4dsh-gateway --doctor-json --env-file ~/.config/feishu4dsh/feishu4dsh.env
 ```
+
+任务进度呈现默认 `collapse`，可用 `FEISHU4DSH_PROGRESS_MODE=compact|verbose` 调整；
+TaskFoldState 与事件 cursor 持久化，重放/重启不会重复创建状态卡或重复发送最终正文/文件。
 
 配置 `FEISHU4DSH_HEALTH_PORT` 后，connector 只绑定 `127.0.0.1` 并提供：
 

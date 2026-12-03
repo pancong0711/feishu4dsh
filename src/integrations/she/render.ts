@@ -331,6 +331,35 @@ export function renderTaskEvent(event: GatewayTaskEvent): RenderIntent | undefin
         title: event.title,
         ...(event.body === undefined ? {} : { body: event.body }),
       }
+    case 'interaction.requested':
+      return {
+        kind: 'form',
+        renderId: `task:${event.eventId}:interaction`,
+        sequence: event.sequence,
+        interactionId: event.interactionId,
+        title: event.title,
+        ...(event.body === undefined ? {} : { description: event.body }),
+        fields: event.fields.map(field => field.type === 'text'
+          ? {
+              type: 'text' as const,
+              id: field.key,
+              label: field.title,
+              ...(field.required === undefined ? {} : { required: field.required }),
+              ...(field.description === undefined ? {} : { placeholder: field.description }),
+            }
+          : {
+              type: 'select' as const,
+              id: field.key,
+              label: field.title,
+              ...(field.required === undefined ? {} : { required: field.required }),
+              ...(field.type === 'multiselect' ? { multiple: true } : {}),
+              options: (field.options ?? []).map(option => ({
+                value: option.value,
+                label: option.label,
+                ...(option.description === undefined ? {} : { description: option.description }),
+              })),
+            }),
+      }
     case 'artifact.created':
       return {
         kind: 'text',
@@ -345,12 +374,21 @@ export function renderTaskEvent(event: GatewayTaskEvent): RenderIntent | undefin
           ? `SHE task completed: ${event.taskId}`
           : `SHE task completed: ${event.summary}`,
       }
-    case 'task.failed':
+    case 'task.failed': {
+      const outcome = event.outcome ?? 'failed'
+      const verb = outcome === 'cancelled'
+        ? 'cancelled'
+        : outcome === 'interrupted'
+          ? 'interrupted'
+          : outcome === 'needs_attention'
+            ? 'needs attention'
+            : 'failed'
       return {
         kind: 'text',
         ...base,
-        text: `SHE task failed (${event.error.code}): ${event.error.message}`,
+        text: `SHE task ${verb} (${event.error.code}): ${event.error.message}`,
       }
+    }
     default:
       return undefined
   }

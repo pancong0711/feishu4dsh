@@ -147,5 +147,24 @@ describe('SHE task event rendering', () => {
       toolName: 'bash',
       status: 'started',
     })).toBeUndefined()
+    expect(renderTaskEvent({
+      ...base,
+      type: 'task.failed',
+      outcome: 'needs_attention',
+      terminal: false,
+      error: { code: 'internal', message: 'need input', retryable: true },
+    })).toMatchObject({ kind: 'text', text: 'SHE task needs attention (internal): need input' })
+    expect(renderTaskEvent({
+      ...base,
+      type: 'interaction.requested',
+      interactionId: 'int-1',
+      title: 'Choose format',
+      fields: [{ key: 'format', title: 'Format', type: 'select', required: true, options: [{ value: 'md', label: 'Markdown' }] }],
+    })).toMatchObject({
+      kind: 'form',
+      interactionId: 'int-1',
+      title: 'Choose format',
+      fields: [{ type: 'select', id: 'format', label: 'Format', required: true }],
+    })
   })
 })

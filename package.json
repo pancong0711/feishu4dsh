@@ -1,7 +1,7 @@
 {
   "name": "feishu4dsh",
   "description": "Feishu/Lark and DingTalk channel gateway for DeepSeek Harness and the SHE control plane: platform connectors drive dsh agents or connect directly to SHE gateway.v1",
-  "version": "0.24.2",
+  "version": "0.25.0",
   "type": "module",
   "keywords": [
     "dsh",
@@ -73,7 +73,8 @@
     "CHANGELOG.md",
     "LICENSE",
     "scripts/bootstrap-dev-env.sh",
-    "scripts/install-user-services.sh"
+    "scripts/install-user-services.sh",
+    "vendor"
   ],
   "repository": {
     "type": "git",
@@ -106,6 +107,6 @@
   "optionalDependencies": {
     "dingtalk-stream": "2.1.6-beta.1",
     "@she/client": "https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz",
-    "@she/protocol": "https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-protocol-0.1.1.tgz"
+    "@she/protocol": "file:vendor/she-protocol-0.1.2.tgz"
   }
 }

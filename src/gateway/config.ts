@@ -8,6 +8,7 @@
  * @module feishu4dsh/gateway/config
  */
 
+import { dirname, isAbsolute, join } from 'node:path'
 import {
   resolveSheCursorFile,
   resolveSheIntegrationConfig,
@@ -22,6 +23,7 @@ import {
 } from '../platforms/env-file.js'
 import type { FeishuTransportConfig } from '../adapter.js'
 import type { Locale } from '../strings.js'
+import type { TaskProgressMode } from '../integrations/she/task-fold.js'
 
 /** Resolved platform settings used by channel-core. */
 export interface SheGatewayFeishuConfig extends FeishuTransportConfig {
@@ -43,6 +45,11 @@ export interface SheGatewayConfig {
   readonly feishu: SheGatewayFeishuConfig
   readonly she: SheIntegrationConfig
   readonly cursorFile: string
+  /** Durable task-fold state directory (0600 files). */
+  readonly taskStateDir: string
+  readonly progressMode?: TaskProgressMode
+  readonly progressHistoryLimit?: number
+  readonly progressThrottleMs?: number
   /** Optional loopback-only HTTP health endpoint. */
   readonly healthPort?: number
 }
@@ -96,6 +103,12 @@ function booleanOf(
   throw new SheGatewayConfigError(`${key} must be a boolean`)
 }
 
+function progressModeOf(env: Record<string, string | undefined>): TaskProgressMode {
+  const raw = valueOf(env, 'FEISHU4DSH_PROGRESS_MODE') ?? 'collapse'
+  if (raw === 'collapse' || raw === 'compact' || raw === 'verbose') return raw
+  throw new SheGatewayConfigError('FEISHU4DSH_PROGRESS_MODE must be collapse, compact or verbose')
+}
+
 function localeOf(env: Record<string, string | undefined>): Locale {
   const raw = valueOf(env, 'FEISHU4DSH_LOCALE') ?? 'auto'
   if (raw === 'auto') return (env.LANG ?? env.LC_ALL ?? '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US'
@@ -142,6 +155,14 @@ export function loadSheGatewayConfig(
   const healthPort = valueOf(env, 'FEISHU4DSH_HEALTH_PORT') === undefined
     ? undefined
     : positiveInteger(env, 'FEISHU4DSH_HEALTH_PORT', 9090, 1)
+  const cursorFile = resolveSheCursorFile(valueOf(env, 'SHE_CURSOR_FILE'))
+  const taskStateDirRaw = valueOf(env, 'FEISHU4DSH_TASK_STATE_DIR')
+  if (taskStateDirRaw !== undefined && !isAbsolute(taskStateDirRaw)) {
+    throw new SheGatewayConfigError('FEISHU4DSH_TASK_STATE_DIR must be an absolute path')
+  }
+  const taskStateDir = taskStateDirRaw ?? join(dirname(cursorFile), 'tasks')
+  const progressHistoryLimit = positiveInteger(env, 'FEISHU4DSH_PROGRESS_HISTORY_LIMIT', 50, 1)
+  const progressThrottleMs = positiveInteger(env, 'FEISHU4DSH_PROGRESS_THROTTLE_MS', 500, 0)
   const connectorId = valueOf(env, 'FEISHU4DSH_CONNECTOR_ID') ?? 'feishu4dsh'
   const instanceLabel = valueOf(env, 'FEISHU4DSH_INSTANCE_LABEL')
   return {
@@ -165,7 +186,11 @@ export function loadSheGatewayConfig(
       approvalTimeoutMs: positiveInteger(env, 'FEISHU4DSH_APPROVAL_TIMEOUT_MS', 300_000, 10_000),
     },
     she,
-    cursorFile: resolveSheCursorFile(valueOf(env, 'SHE_CURSOR_FILE')),
+    cursorFile,
+    taskStateDir,
+    progressMode: progressModeOf(env),
+    progressHistoryLimit,
+    progressThrottleMs,
     ...(healthPort === undefined ? {} : { healthPort }),
   }
 }
@@ -242,6 +267,10 @@ export function safeGatewayConfigSummary(
       tokenFile: config.she.tokenFile,
       timeoutMs: config.she.timeoutMs,
     },
+    progressMode: config.progressMode ?? 'collapse',
+    progressHistoryLimit: config.progressHistoryLimit ?? 50,
+    progressThrottleMs: config.progressThrottleMs ?? 500,
+    taskStateDir: config.taskStateDir,
     healthPort: config.healthPort ?? null,
   }
 }

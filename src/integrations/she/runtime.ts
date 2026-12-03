@@ -48,6 +48,13 @@ import {
   type SheEventCursorStore,
 } from './events.js'
 import type { SheIntegrationConfig } from './config.js'
+import {
+  MemoryTaskFoldStore,
+  type TaskFoldStore,
+  type TaskProgressMode,
+} from './task-fold.js'
+import { TaskFoldController, type TaskFoldRenderer } from './task-fold-controller.js'
+import { taskProgressFallbackText } from './task-progress-card.js'
 
 /** Full public SHE client surface consumed by the runtime. */
 export interface SheRuntimeClient extends SheProbeClient {
@@ -100,6 +107,12 @@ export interface SheIntegrationRuntimeOptions {
   readonly pendingTaskEventTtlMs?: number
   /** Hard cap on buffered task events to bound memory during correlation races. */
   readonly pendingTaskEventLimit?: number
+  /** Progress presentation mode; default collapse. */
+  readonly progressMode?: TaskProgressMode
+  /** Durable task fold state; defaults to in-memory for tests. */
+  readonly taskFoldStore?: TaskFoldStore
+  readonly taskFoldHistoryLimit?: number
+  readonly taskFoldThrottleMs?: number
 }
 
 function failure(
@@ -194,11 +207,66 @@ export class SheIntegrationRuntime {
   private readonly pendingTaskEvents = new Map<string, PendingTaskEvent>()
   private readonly pendingTaskEventTtlMs: number
   private readonly pendingTaskEventLimit: number
+  private readonly progressMode: TaskProgressMode
+  private readonly foldController: TaskFoldController | undefined
 
   constructor(private readonly options: SheIntegrationRuntimeOptions) {
     this.cursorStore = options.cursorStore ?? new MemorySheEventCursorStore()
     this.pendingTaskEventTtlMs = options.pendingTaskEventTtlMs ?? 30_000
     this.pendingTaskEventLimit = options.pendingTaskEventLimit ?? 256
+    this.progressMode = options.progressMode ?? 'collapse'
+    if (this.progressMode !== 'verbose') {
+      const renderer: TaskFoldRenderer = {
+        renderStatus: async (target, view, mode, messageId) => {
+          if (this.options.adapter.renderTaskProgress === undefined) {
+            throw new Error('adapter does not implement task progress rendering')
+          }
+          return await this.options.adapter.renderTaskProgress(target, view, mode, messageId)
+        },
+        renderFallbackStatus: async (target, view) => {
+          await this.options.adapter.render(target, {
+            kind: 'text',
+            renderId: `task:${view.taskId}:status-fallback`,
+            sequence: view.lastSequence,
+            format: 'plain',
+            text: taskProgressFallbackText(view),
+          })
+        },
+        renderFinalText: async (target, text, state) => {
+          await this.options.adapter.render(target, {
+            kind: 'text',
+            renderId: `task:${state.taskId}:final-text`,
+            sequence: state.lastSequence,
+            format: 'markdown',
+            text,
+          })
+        },
+        renderFinalArtifact: async (target, delivery) => {
+          await this.options.adapter.render(target, {
+            kind: 'file',
+            renderId: `task:${delivery.eventId}:artifact`,
+            sequence: delivery.sequence,
+            artifact: delivery.artifact,
+            caption: delivery.artifact.caption ?? delivery.artifact.fileName,
+            approval: 'channel-policy',
+          })
+        },
+        renderImmediate: async (event, target) => {
+          const intent = renderTaskEvent(event)
+          if (intent !== undefined) await this.options.adapter.render(target, intent)
+        },
+      }
+      this.foldController = new TaskFoldController({
+        store: options.taskFoldStore ?? new MemoryTaskFoldStore(),
+        renderer,
+        mode: this.progressMode,
+        ...(options.taskFoldHistoryLimit === undefined ? {} : { historyLimit: options.taskFoldHistoryLimit }),
+        ...(options.taskFoldThrottleMs === undefined ? {} : { throttleMs: options.taskFoldThrottleMs }),
+        onError: error => this.options.onError?.(error),
+      })
+    } else {
+      this.foldController = undefined
+    }
   }
 
   get state(): SheRuntimeState {
@@ -389,6 +457,7 @@ export class SheIntegrationRuntime {
     await this.pumpPromise?.catch(() => undefined)
     this.pumpPromise = undefined
     this.abortController = undefined
+    await this.foldController?.stop().catch(() => undefined)
     await this.options.adapter.stop().catch(() => undefined)
     const client = this.client
     this.client = undefined
@@ -404,11 +473,15 @@ export class SheIntegrationRuntime {
       this.bufferTaskEvent(event)
       return
     }
-    await this.renderTaskEventForTarget(event, target)
+    if (this.progressMode !== 'verbose' && this.foldController !== undefined) {
+      await this.foldController.accept(event, target)
+      return
+    }
+    await this.renderVerboseTaskEventForTarget(event, target)
   }
 
-  /** Render one task event once a target is known. */
-  private async renderTaskEventForTarget(event: GatewayTaskEvent, target: RenderTarget): Promise<void> {
+  /** Render one task event once a target is known (legacy verbose mode). */
+  private async renderVerboseTaskEventForTarget(event: GatewayTaskEvent, target: RenderTarget): Promise<void> {
     if (event.type === 'artifact.created' && !this.deliveredArtifacts.has(event.artifact.id)) {
       await this.renderAndRemember(target, {
         kind: 'file',
@@ -465,7 +538,7 @@ export class SheIntegrationRuntime {
       const target = this.taskTargets.get(pending.event.taskId)
         ?? this.topicTargets.get(pending.event.topicId)
       if (target === undefined) continue
-      await this.renderTaskEventForTarget(pending.event, target)
+      await this.handleTaskEvent(pending.event)
     }
   }
 

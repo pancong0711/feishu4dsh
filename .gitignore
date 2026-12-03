@@ -56,3 +56,6 @@ publish/
 .npm/
 .worktrees/
 *.bundle
+
+# 本地联调用的 SHE protocol 依赖（发布可复现，仅此一个依赖 tarball）
+!vendor/she-protocol-0.1.2.tgz

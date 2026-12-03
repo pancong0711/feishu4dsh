@@ -17,6 +17,7 @@
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
+| 0.25.0 | 2026-12-03 | **SHE 任务进度折叠**：`@she/protocol` 0.1.2、TaskFoldState/Controller、单状态卡折叠历史、最终正文优先级、final artifact 幂等、outcome/needs_attention、progressMode 与持久化恢复；47 files / 497 tests |
 | 0.24.2 | 2026-12-03 | **dsh 插件兼容性加固**：v0.21.1→v0.24.2 全库审计、legacy 配置逐项一致、可选依赖隔离、无 SHE/DingTalk 依赖根入口 smoke、真实 profile `--dump-config`；44 files / 480 tests |
 | 0.24.1 | 2026-12-03 | **SHE 契约对齐补丁**：入站 replyTarget、extensions.connector.replyTarget、DingTalk SDK doctor 检查；当前重点为 SHE 文本闭环，dingtalk4dsh DSH parity 暂缓；43 files / 476 tests |
 | 0.24.0 | 2026-12-03 | **多 Connector 基础 + 钉钉 DSH/SHE 复用**：平台中立 ConnectorEvent/Identity/Capability/去重、connectorId/channel 隔离、统一 status additive 字段、钉钉 DSH ChannelPort 与 headless CLI/env/status、飞书默认不变；43 files / 475 tests |

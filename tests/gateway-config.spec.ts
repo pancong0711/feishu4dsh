@@ -20,6 +20,9 @@ describe('standalone SHE gateway config', () => {
       FEISHU_APPROVERS: 'ou_admin',
       FEISHU4DSH_HEALTH_PORT: '9090',
       FEISHU4DSH_MAX_SEND_FILE_BYTES: '1234',
+      FEISHU4DSH_PROGRESS_MODE: 'compact',
+      FEISHU4DSH_PROGRESS_HISTORY_LIMIT: '20',
+      FEISHU4DSH_PROGRESS_THROTTLE_MS: '750',
     })
     expect(config).toMatchObject({
       backend: 'she',
@@ -37,6 +40,10 @@ describe('standalone SHE gateway config', () => {
         socketPath: '/run/user/1000/she/control.sock',
       },
       healthPort: 9090,
+      taskStateDir: '/home/demo/.local/state/feishu4dsh/tasks',
+      progressMode: 'compact',
+      progressHistoryLimit: 20,
+      progressThrottleMs: 750,
     })
   })
 
@@ -49,5 +56,9 @@ describe('standalone SHE gateway config', () => {
     expect(() => loadSheGatewayConfig({})).toThrow('FEISHU_APP_ID and FEISHU_APP_SECRET are required')
     expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_MAX_SEND_FILE_BYTES: '0' }))
       .toThrow('FEISHU4DSH_MAX_SEND_FILE_BYTES must be an integer >= 1')
+    expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_PROGRESS_MODE: 'loud' }))
+      .toThrow('FEISHU4DSH_PROGRESS_MODE must be collapse, compact or verbose')
+    expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_TASK_STATE_DIR: 'relative/path' }))
+      .toThrow('FEISHU4DSH_TASK_STATE_DIR must be an absolute path')
   })
 })

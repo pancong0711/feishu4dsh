@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.25.0 (2026-12-03)
+
+**SHE 任务进度折叠与回复目标**
+
+- 升级 `@she/protocol` 到 0.1.2（本地 vendor tarball，待 SHE 正式 Release 后切换 URL）。
+- 新增 `TaskFoldState` / `TaskFoldController`：按 `taskId` 聚合任务，`sequence` 排序、
+  `eventId` 去重，未知 task 事件继续短期 buffer。
+- 新增飞书任务状态卡：当前状态/阶段/耗时/错误可见，accepted/progress/tool/reasoning/
+  非 final artifact 进折叠历史；同一任务只创建一张状态卡并 patch 更新。
+- 最终正文按 SHE 冻结优先级处理：`agent.delta(text)` 聚合优先，`summary` 仅卡片收口，
+  无正文时兜底；最终正文只发送一次。
+- `task.failed.outcome` 映射 failed/cancelled/interrupted/needs_attention；
+  `needs_attention` 保留非终态并继续接收后续 progress。
+- `artifact.created` 支持 `kind/caption/final`：仅 final artifact 自动发送文件，
+  非 final 进入状态卡；按 sequence 发送并按 artifact.id 持久化幂等。
+- 新增 `FEISHU4DSH_PROGRESS_MODE=collapse|compact|verbose`、
+  `FEISHU4DSH_PROGRESS_HISTORY_LIMIT`、`FEISHU4DSH_PROGRESS_THROTTLE_MS`、
+  `FEISHU4DSH_TASK_STATE_DIR`；默认 collapse。
+- TaskFoldState 与 SHE event cursor 持久化，重放/重启不重复创建卡片或重复发正文/文件。
+- 验证：`tsc -b` ✓，Vitest **47 files / 497 tests** ✓。
+
 ## 0.24.2 (2026-12-03)
 
 **dsh 插件兼容性加固**

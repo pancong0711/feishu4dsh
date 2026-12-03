@@ -32,6 +32,8 @@ import {
   type RunningConnectorStatusServer,
 } from '../platforms/status-server.js'
 import type { SheRuntimeStartResult } from '../integrations/she/index.js'
+import { FileSheEventCursorStore } from '../integrations/she/events.js'
+import { FileTaskFoldStore } from '../integrations/she/task-fold.js'
 
 const pluginVersion: string = (createRequire(import.meta.url)('../../package.json') as { version?: string }).version ?? 'unknown'
 
@@ -131,7 +133,13 @@ export async function runSheGateway(
   const config: SheGatewayConfig = loadSheGatewayConfig(resolved.env)
   const report = makeReport(secrets)
   const gateway = options.createGateway?.(config, report)
-    ?? new SheGateway({ config, version: pluginVersion, report })
+    ?? new SheGateway({
+      config,
+      version: pluginVersion,
+      report,
+      cursorStore: new FileSheEventCursorStore(config.cursorFile),
+      taskFoldStore: new FileTaskFoldStore(config.taskStateDir),
+    })
 
   let statusServer: RunningConnectorStatusServer | undefined
   if (config.healthPort !== undefined) {

@@ -56,6 +56,6 @@ describe('SHE integration dependency boundary', () => {
     const requiredSheDeps = Object.keys(pkg.dependencies ?? {}).filter(name => name.startsWith('@she/'))
     expect(requiredSheDeps).toEqual([])
     expect(pkg.optionalDependencies?.['@she/client']).toMatch(/v0\.1\.1-packages\.1\/she-client-0\.1\.2\.tgz$/)
-    expect(pkg.optionalDependencies?.['@she/protocol']).toMatch(/v0\.1\.1-packages\.1\/she-protocol-0\.1\.1\.tgz$/)
+    expect(pkg.optionalDependencies?.['@she/protocol']).toMatch(/(?:v0\.1\.1-packages\.1\/she-protocol-0\.1\.1\.tgz|file:vendor\/she-protocol-0\.1\.2\.tgz)$/)
   })
 })

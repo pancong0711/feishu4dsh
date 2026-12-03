@@ -342,3 +342,16 @@ companion 托管时只传 env 文件路径；connector 前台运行，关闭 PWA
 
 钉钉 `sessionWebhook` 是临时回复通道，不进入 SHE 数据库/日志/prompt；首期能力只有
 `text.inbound`、`text.outbound`、`markdown.outbound`。
+
+## SHE 任务进度折叠排障
+
+| 现象 | 判定 | 处理 |
+|---|---|---|
+| 仍逐条收到 accepted/progress 消息 | 当前为 `verbose` 模式或运行旧版本 | 检查 `FEISHU4DSH_PROGRESS_MODE`；应为 `collapse` 或 `compact`，并确认启动日志版本 |
+| 状态卡没有更新 | 飞书卡片 patch 权限/消息状态问题 | 查看 connector 日志中的 `feishu_card_update_failed`；更新失败达到上限后会退化为一条终态文本 |
+| 最终正文重复出现 | 多个 connector 实例或 TaskFoldState 被删除 | 确认同一 connectorId 只运行一个进程；保留 `FEISHU4DSH_TASK_STATE_DIR`，不要手工清空 |
+| final 文件重复发送 | TaskFoldState/artifact 幂等状态丢失 | 检查 `FEISHU4DSH_TASK_STATE_DIR` 是否可写、是否每次使用同一目录 |
+| `needs_attention` 后没有继续更新 | 任务已进入非终态但后续事件未到 | 检查 SHE 是否在同一 taskId 上发送了 clarification 后的 progress |
+| 未知 stage 导致任务中断 | 不应发生 | connector 必须原样显示未知 stage；若中断请报 bug |
+| `FEISHU4DSH_PROGRESS_MODE` 启动失败 | 配置值非法 | 只允许 `collapse` / `compact` / `verbose` |
+

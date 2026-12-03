@@ -79,6 +79,10 @@ Connector Core
 - 入站事件带顶层 `connectorId/channel/eventId/eventType/occurredAt/capabilities`，
   并同步到 `extensions.connector` 以兼容旧 SHE protocol。
 - `connectorId + channel` 是多 App 隔离键；`actor.id` 只在同一 connector 内唯一。
+- SHE 任务事件按 `taskId` 折叠为一张状态卡；`sequence` 排序、`eventId` 去重，
+  `agent.delta(text)` 聚合为最终正文，final artifact 与最终正文持久化幂等。
+- SHE 任务事件按 `taskId` 折叠为一张状态卡；`sequence` 排序、`eventId` 去重，
+  `agent.delta(text)` 聚合为最终正文，final artifact 与最终正文持久化幂等。
 
 ## 3. 模块职责
 
@@ -104,7 +108,7 @@ Connector Core
 | `src/card-menu.ts` | 交互菜单纯逻辑：菜单注册表（每 scope×kind 一张活卡/TTL）、分页、四类选择卡构建（R32） | Hermes 交互卡片 |
 | `src/host.ts` | dsh 宿主服务的窄契约（唯一适配面） | —（dsh 特有） |
 | `src/runtime.ts` | Cordis `apply`：bootstrap、settings、端口装配、拆卸 | —（dsh 特有） |
-| `src/integrations/she/**` | SHE `gateway.v1` 适配库：config/client、消息/命令/交互映射、RenderIntent→飞书、artifact、事件 cursor/快照恢复；只依赖 `@she/protocol`/`@she/client`，不承载 SHE 业务状态 | 外置 control-plane channel adapter |
+| `src/integrations/she/**` | SHE `gateway.v1` 适配库：config/client、消息/命令/交互映射、RenderIntent→飞书、artifact、事件 cursor/快照恢复、任务进度折叠（`task-fold*`）；只依赖 `@she/protocol`/`@she/client`，不承载 SHE 业务状态 | 外置 control-plane channel adapter |
 | `src/platforms/dingtalk/**` | DingTalk Stream Mode 平台层：SDK、消息归一化、SHE adapter、DSH ChannelPort、headless CLI/status；同一 SessionWebhook 目标不进入 SHE | 钉钉平台 adapter |
 
 ## 4. 能力映射：Hermes 飞书适配器 → 本插件

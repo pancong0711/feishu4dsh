@@ -154,6 +154,10 @@ feishu4dsh-gateway
 | `FEISHU4DSH_HEALTH_PORT` | 未启用 | 可选 `127.0.0.1` 状态端口：`/health`（liveness）、`/status`（完整状态）、`/ready`（readiness） |
 | `FEISHU4DSH_ENV_FILE` | 未设置 | 可选 0600 env 文件绝对路径；也可用 `--env-file <path>`。connector 自己读取，companion 只传路径 |
 | `FEISHU4DSH_LOCALE` | `auto` | `auto` / `zh-CN` / `en-US` |
+| `FEISHU4DSH_PROGRESS_MODE` | `collapse` | `collapse` / `compact` / `verbose`；SHE 任务进度呈现模式 |
+| `FEISHU4DSH_PROGRESS_HISTORY_LIMIT` | `50` | 状态卡折叠区最多保留历史条数（>=1） |
+| `FEISHU4DSH_PROGRESS_THROTTLE_MS` | `500` | 卡片更新最小间隔（>=0，建议 300–1000） |
+| `FEISHU4DSH_TASK_STATE_DIR` | `$XDG_STATE_HOME/feishu4dsh/tasks` | TaskFoldState 持久化目录，0600 JSON 原子写 |
 
 部署约束：
 
@@ -171,7 +175,8 @@ feishu4dsh-gateway
 
 | feishu4dsh | @she/protocol | @she/client | gateway protocol | 备注 |
 |---|---|---|---|---|
-| 0.23.x+ | 0.1.1 | 0.1.2 | `gateway.v1` | SHE `v0.1.1-packages.1` tarball；原生 `client.message()` 与正式 `GatewayMessageResult` |
+| 0.25.x | 0.1.2 | 0.1.2 | `gateway.v1` | 本地 `vendor/she-protocol-0.1.2.tgz`；task event fixtures、artifact kind/final、task.failed outcome |
+| 0.23.x–0.24.x | 0.1.1 | 0.1.2 | `gateway.v1` | SHE `v0.1.1-packages.1` tarball；原生 `client.message()` 与 `GatewayMessageResult` |
 
 `@she/gateway-sdk` 不是本插件的运行时必需依赖；飞书平台原语通过稳定导出
 `feishu4dsh/channel` 提供，standalone gateway 与 dsh 插件共用同一套
@@ -269,6 +274,27 @@ dingtalk4dsh-gateway --status-json --env-file ~/.config/dingtalk4dsh/dingtalk4ds
 图片、reaction 和主动推送不声明支持；收到不支持的 RenderIntent 时返回可读文本或明确
 错误，不静默丢弃。`sessionWebhook` 只在 connector 内存中用于回复，不写入状态、日志、
 SHE 数据库或 agent prompt。
+
+
+### 任务进度折叠（Feishu SHE 模式）
+
+SHE 任务事件按 `taskId` 聚合；同一任务只创建一张状态卡。
+
+- `task.accepted` / `task.progress` / `tool.call` / `agent.delta(reasoning)` /
+  非 final artifact 进入同一张状态卡；
+- 可见区显示当前状态、阶段、耗时、最近错误；
+- 历史过程放入 `collapsible_panel`，默认折叠，最多保留
+  `FEISHU4DSH_PROGRESS_HISTORY_LIMIT` 条；
+- `agent.delta(channel=text)` 聚合为最终正文，不在运行中逐 delta 发消息；
+- `task.completed` 收口同一张卡；`task.failed.outcome` 映射
+  failed/cancelled/interrupted/needs_attention；
+- `needs_attention` 不是终态，后续 clarification progress 会继续更新同一张卡；
+- 仅 `artifact.final=true`（或 `kind=report`、旧版无 kind/final 的 artifact）
+  自动发送文件；`output/diff` 且非 final 只进入状态卡详情；
+- final 正文和 final artifact 均做持久化幂等，重放/重连/重启不重复发送。
+
+`compact` 模式不显示折叠历史，只显示简化状态和最终结果；`verbose` 保留旧版
+逐事件调试行为，仅供排障。
 
 ## 入站事件 envelope（多 Connector）
 
