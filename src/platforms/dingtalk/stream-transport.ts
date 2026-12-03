@@ -128,11 +128,10 @@ export class DingTalkStreamTransport implements DingTalkTransport {
   private lastInboundAt: number | null = null
   private readonly replyWebhooks = new Map<string, string>()
   private readonly conversationWebhooks = new Map<string, string>()
-  private readonly sdk: DingTalkSdkModule
+  private sdk: DingTalkSdkModule | undefined
   private readonly fetcher: typeof fetch
 
   constructor(private readonly options: DingTalkStreamTransportOptions) {
-    this.sdk = options.loadSdk?.() ?? this.loadOfficialSdk()
     this.fetcher = options.fetch ?? fetch
   }
 
@@ -151,12 +150,13 @@ export class DingTalkStreamTransport implements DingTalkTransport {
   async start(onMessage: (message: DingTalkInboundMessage) => void): Promise<void> {
     if (this.sdkClient !== undefined) throw new Error('DingTalk Stream transport is already started')
     this.onMessage = onMessage
-    const client = new this.sdk.DWClient({
+    const sdk = this.sdk ?? (this.sdk = this.options.loadSdk?.() ?? this.loadOfficialSdk())
+    const client = new sdk.DWClient({
       clientId: this.options.clientId,
       clientSecret: this.options.clientSecret,
       debug: false,
     })
-    client.registerCallbackListener(this.sdk.TOPIC_ROBOT, downstream => {
+    client.registerCallbackListener(sdk.TOPIC_ROBOT, downstream => {
       // ACK before parsing/forwarding. SHE work is asynchronous and DingTalk
       // must not redeliver the same message while the agent is running.
       try { client.socketCallBackResponse(downstream.headers.messageId, {}) } catch { /* best effort Ack */ }
@@ -220,7 +220,7 @@ export class DingTalkStreamTransport implements DingTalkTransport {
   ): Promise<{ readonly messageId?: string } | void> {
     const webhook = validateDingTalkSessionUrl(this.webhookFor(target))
     const body = markdown
-      ? { msgtype: 'markdown', markdown: { title: 'SHE', text } }
+      ? { msgtype: 'markdown', markdown: { title: 'Agent', text } }
       : { msgtype: 'text', text: { content: text } }
     let response: Response
     try {

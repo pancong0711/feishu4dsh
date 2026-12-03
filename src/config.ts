@@ -35,8 +35,17 @@ export type AgentPreset = (typeof AGENT_PRESETS)[number]
 export const REASONING_CHOICES = ['on', 'off'] as const
 export type ReasoningChoice = (typeof REASONING_CHOICES)[number]
 
+export const CHANNELS = ['feishu', 'dingtalk'] as const
+export type ChannelKind = (typeof CHANNELS)[number]
+
 /** Resolved plugin configuration, one instance per mounted row. */
 export interface Config {
+  /** Active platform. Feishu remains the default for backward compatibility. */
+  channel?: ChannelKind
+  /** Stable connector-instance id used by multi-App SHE routing. */
+  connectorId?: string
+  /** Human-facing connector label; never a secret. */
+  instanceLabel?: string
   /** Feishu/Lark app id (`cli_...`). */
   appId?: string
   /** Feishu/Lark app secret. */
@@ -112,11 +121,20 @@ export interface Config {
   groupAllowlist?: string[]
   /** open_ids that may click approve/deny; empty lets the chat driver decide. */
   approvers?: string[]
+  /** DingTalk robot Client ID / AppKey. */
+  dingtalkClientId?: string
+  /** DingTalk robot Client Secret / AppSecret. */
+  dingtalkClientSecret?: string
+  /** DingTalk robot code for future native cards / proactive sends. */
+  dingtalkRobotCode?: string
 
 }
 
 /** The schemastery schema exported as the Cordis plugin `Config`. */
 export const Config = Schema.object({
+  channel: Schema.union([...CHANNELS]).default('feishu'),
+  connectorId: Schema.string(),
+  instanceLabel: Schema.string(),
   appId: Schema.string(),
   appSecret: Schema.string().role('secret'),
   domain: Schema.union(['feishu', 'lark']).default('feishu'),
@@ -155,6 +173,9 @@ export const Config = Schema.object({
   senderAllowlist: Schema.array(String).default([]),
   groupAllowlist: Schema.array(String).default([]),
   approvers: Schema.array(String).default([]),
+  dingtalkClientId: Schema.string(),
+  dingtalkClientSecret: Schema.string().role('secret'),
+  dingtalkRobotCode: Schema.string(),
 
 })
 
@@ -162,6 +183,15 @@ export const Config = Schema.object({
 export function hasCredentials(config: Config): config is Config & { appId: string; appSecret: string } {
   return typeof config.appId === 'string' && config.appId !== ''
     && typeof config.appSecret === 'string' && config.appSecret !== ''
+}
+
+/** Whether the selected platform has the credentials its transport needs. */
+export function hasChannelCredentials(config: Config): boolean {
+  if (config.channel === 'dingtalk') {
+    return typeof config.dingtalkClientId === 'string' && config.dingtalkClientId !== ''
+      && typeof config.dingtalkClientSecret === 'string' && config.dingtalkClientSecret !== ''
+  }
+  return hasCredentials(config)
 }
 
 /**
@@ -213,6 +243,9 @@ export function resolveConfig(config: Config): Required<Config> {
     return out
   }
   return {
+    channel: config.channel ?? 'feishu',
+    connectorId: config.connectorId ?? '',
+    instanceLabel: config.instanceLabel ?? '',
     appId: config.appId ?? '',
     appSecret: config.appSecret ?? '',
     domain: config.domain ?? 'feishu',
@@ -251,6 +284,9 @@ export function resolveConfig(config: Config): Required<Config> {
     senderAllowlist: cleanList(config.senderAllowlist),
     groupAllowlist: cleanList(config.groupAllowlist),
     approvers: cleanList(config.approvers),
+    dingtalkClientId: config.dingtalkClientId ?? '',
+    dingtalkClientSecret: config.dingtalkClientSecret ?? '',
+    dingtalkRobotCode: config.dingtalkRobotCode ?? '',
 
   }
 }

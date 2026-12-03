@@ -312,3 +312,33 @@ registered variables: provider, model
 
 重启服务即可。删掉这行不会丢失工作目录信息：dsh 的工作目录服务会另外提供当前目录。
 
+## SHE connector 状态矩阵（feishu4dsh standalone）
+
+| 现象 | 判定 | 处理 |
+|---|---|---|
+| `/health` 200，`/status.ok=false` | 进程活着，但飞书或 SHE 未就绪 | 读 `/status` 的 `transport` / `she.lastError`，不要当成已连接 |
+| `/ready` 503 | 未就绪 | 看 `/status` 分项；修复后重试 |
+| `process.state=running`，`transport.connected=false` | 飞书长连接未建立/重连中 | 检查 App ID/Secret、机器人能力和网络 |
+| `she.state=unavailable` | SHE socket/token/health/hello 失败 | 检查 socket、token 权限、协议版本和 SHE 服务 |
+| `she.lastError.code=protocol_mismatch` | gateway.v1/能力不兼容 | 升级两侧到兼容矩阵版本 |
+| `status endpoint not enabled` | 未设置 `FEISHU4DSH_HEALTH_PORT` | 这不是 connector 不健康；按需配置状态端口 |
+| env 文件权限错误 | `config_file_insecure` | `chmod 600 <env-file>`，再 `--check-config` |
+| 需要无浏览器诊断 | SSH/systemd 场景 | `--check-config` / `--doctor-json` / `--status-json` |
+
+companion 托管时只传 env 文件路径；connector 前台运行，关闭 PWA 不影响连接。
+
+## 钉钉 connector 常见问题（首期）
+
+| 现象 | 判定 | 处理 |
+|---|---|---|
+| 启动报 `dingtalk-stream is not installed` | 可选 SDK 未安装 | 在 connector 运行环境执行 `pnpm install --frozen-lockfile`，确认 optional dependency `dingtalk-stream` 已装入 |
+| `DINGTALK_CLIENT_ID and DINGTALK_CLIENT_SECRET are required` | env 文件或进程环境缺凭据 | `dingtalk4dsh-gateway --check-config --env-file <path>`；确认文件为 0600 |
+| 群聊消息无响应 | 默认要求 @ 机器人 | 在群里 @ 机器人，或显式设置 `DINGTALK_REQUIRE_MENTION=false`；不要绕过平台 ACL |
+| `DingTalk reply webhook is unavailable for this target` | 收到消息后未保存 sessionWebhook，或回复目标已过期 | 重新在会话中发消息触发新回调；首期不做 OpenAPI 主动推送 |
+| `DingTalk text connector does not support card updates` | DSH 使用了卡片/流式卡片路径 | 将 DSH `output` 保持 `stream`；钉钉首期只承诺文本/Markdown |
+| 状态中 `ok=false` 且 `she.lastError.code=she_capability_missing` | SHE 缺少 connector 必需能力 | 升级 SHE 或 connector；不要只看 HTTP 200 |
+| 多钉钉机器人路由串线 | 多个实例用了相同 `DINGTALK_CONNECTOR_ID` | 每个机器人实例配置唯一 `DINGTALK_CONNECTOR_ID`，且一实例一进程 |
+| env 文件权限不安全 | `config_file_insecure` | `chmod 600 <env-file>` 后重试 |
+
+钉钉 `sessionWebhook` 是临时回复通道，不进入 SHE 数据库/日志/prompt；首期能力只有
+`text.inbound`、`text.outbound`、`markdown.outbound`。

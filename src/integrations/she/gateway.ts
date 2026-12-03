@@ -17,11 +17,26 @@ import type {
   RenderTarget,
   ReplyContext,
 } from '@she/protocol'
+import type { ConnectorCapability } from '../../connector/capabilities.js'
+import {
+  connectorEventMeta,
+  connectorExtensionOf,
+  newConnectorEventId,
+  type ConnectorEventMeta,
+  type ConnectorIdentity,
+} from '../../connector/types.js'
 
 export type FeishuChatType = 'p2p' | 'group'
 
 /** Trusted context the bridge already resolved for one inbound message. */
 export interface FeishuSheContext {
+  /** Stable connector-instance id; required for multi-App SHE routing. */
+  readonly connectorId?: string
+  readonly connectorVersion?: string
+  readonly instanceLabel?: string
+  readonly eventId?: string
+  readonly occurredAt?: number
+  readonly capabilities?: readonly ConnectorCapability[]
   readonly senderId: string
   readonly senderName?: string
   readonly chatId: string
@@ -58,6 +73,48 @@ function feishuExtensions(input: FeishuSheContext): Readonly<Record<string, unkn
       chatType: input.chatType,
       ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
       ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+    },
+  }
+}
+
+/** Identity contributed by one connector instance, when configured. */
+function connectorIdentityOf(input: FeishuSheContext): ConnectorIdentity | undefined {
+  if (input.connectorId === undefined || input.connectorId.trim() === '') return undefined
+  return {
+    id: input.connectorId,
+    channel: 'feishu',
+    version: input.connectorVersion ?? 'unknown',
+    ...(input.instanceLabel === undefined ? {} : { instanceLabel: input.instanceLabel }),
+  }
+}
+
+/** Attach top-level connector metadata plus the transitional extension copy. */
+function withConnectorMeta<T extends { readonly extensions?: Readonly<Record<string, unknown>> }>(
+  event: T,
+  input: FeishuSheContext,
+  eventType: 'message' | 'command' | 'interaction',
+  fallbackEventId: string,
+): T & Partial<ConnectorEventMeta> {
+  const identity = connectorIdentityOf(input)
+  if (identity === undefined) return event
+  const meta = connectorEventMeta({
+    identity,
+    eventId: input.eventId,
+    occurredAt: input.occurredAt,
+    ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+  }, eventType, fallbackEventId)
+  return {
+    ...event,
+    schema: meta.schema,
+    connectorId: meta.connectorId,
+    channel: meta.channel,
+    eventId: meta.eventId,
+    eventType: meta.eventType,
+    occurredAt: meta.occurredAt,
+    capabilities: meta.capabilities,
+    extensions: {
+      ...event.extensions,
+      ...connectorExtensionOf(meta, identity),
     },
   }
 }
@@ -101,7 +158,7 @@ export function replyContextFromFeishu(input: FeishuSheContext): ReplyContext | 
 
 /** Build one idempotent gateway command invocation from a Feishu message. */
 export function commandInvocationFromFeishu(input: FeishuSheCommandInput): GatewayCommandInvocation {
-  return {
+  const event: GatewayCommandInvocation = {
     kind: 'command',
     requestId: input.requestId ?? randomUUID(),
     ...(input.idempotencyKey === undefined
@@ -114,6 +171,7 @@ export function commandInvocationFromFeishu(input: FeishuSheCommandInput): Gatew
     rawCommand: input.rawCommand,
     extensions: feishuExtensions(input),
   }
+  return withConnectorMeta(event, input, 'command', input.messageId ?? newConnectorEventId())
 }
 
 /** Build one ordinary gateway message event from a Feishu message.
@@ -123,7 +181,7 @@ export function commandInvocationFromFeishu(input: FeishuSheCommandInput): Gatew
  * chat/thread → agent binding.
  */
 export function messageEventFromFeishu(input: FeishuSheMessageInput): GatewayMessageEvent {
-  return {
+  const event: GatewayMessageEvent = {
     kind: 'message',
     requestId: input.requestId ?? randomUUID(),
     ...(input.idempotencyKey === undefined
@@ -136,6 +194,7 @@ export function messageEventFromFeishu(input: FeishuSheMessageInput): GatewayMes
     text: input.text,
     extensions: feishuExtensions(input),
   }
+  return withConnectorMeta(event, input, 'message', input.messageId ?? newConnectorEventId())
 }
 
 /** Build one gateway interaction response from a Feishu card action.
@@ -148,7 +207,7 @@ export function interactionResponseFromFeishu(
   input: FeishuSheInteractionInput,
   renderedTarget?: RenderTarget,
 ): GatewayInteractionResponse {
-  return {
+  const event: GatewayInteractionResponse = {
     kind: 'interaction',
     requestId: input.requestId ?? randomUUID(),
     actor: actorFromFeishu(input),
@@ -160,4 +219,5 @@ export function interactionResponseFromFeishu(
     values: input.values,
     extensions: feishuExtensions(input),
   }
+  return withConnectorMeta(event, input, 'interaction', input.interactionId)
 }

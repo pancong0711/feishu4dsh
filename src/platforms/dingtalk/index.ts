@@ -18,8 +18,26 @@ export {
   defaultDingTalkCursorFile,
   DingTalkConfigError,
   loadDingTalkGatewayConfig,
+  resolveDingTalkConnectorEnvironment,
+  safeDingTalkConfigSummary,
 } from './config.js'
-export type { DingTalkGatewayConfig } from './config.js'
+export type { DingTalkGatewayConfig, ResolvedConnectorEnvironment } from './config.js'
+export {
+  checkDingTalkConfig,
+  DingTalkCliError,
+  doctorDingTalkGateway,
+  parseDingTalkCliArgs,
+  queryDingTalkStatus,
+} from './cli.js'
+export type {
+  CheckedDingTalkConfig,
+  DingTalkCliCommand,
+  DingTalkDoctorCheck,
+  DingTalkDoctorResult,
+  ParsedDingTalkCli,
+} from './cli.js'
+export { cardTextFallback, DingTalkDshPort } from './dsh-port.js'
+export type { DingTalkDshPortOptions } from './dsh-port.js'
 export { DingTalkSheGateway } from './she-gateway.js'
 export type { DingTalkGatewayHealth, DingTalkGatewayOptions } from './she-gateway.js'
 export type { ConnectorProcessState, ConnectorStatusError, ConnectorStatusV1 } from '../connector-status.js'

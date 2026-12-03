@@ -26,6 +26,17 @@ export interface ConnectorStatusV1 {
   readonly channel: string
   readonly displayName: string
   readonly version: string
+  /** Stable connector-instance id; additive field for multi-connector routing. */
+  readonly connectorId?: string
+  /** Human-facing instance label; never a secret. */
+  readonly instanceLabel?: string
+  /** Structured identity for new SHE companion consumers. */
+  readonly connectorInfo?: {
+    readonly id: string
+    readonly channel: string
+    readonly version: string
+    readonly instanceLabel?: string
+  }
   readonly process: {
     readonly state: ConnectorProcessState
     readonly pid: number
@@ -42,15 +53,30 @@ export interface ConnectorStatusV1 {
     readonly lastOutboundAt: number | null
     readonly lastError: ConnectorStatusError | null
   }
+  /** Generic alias for platform/transport state, for multi-connector consumers. */
+  readonly platform?: {
+    readonly connected: boolean
+    readonly reconnecting: boolean
+    readonly accountLabel?: string
+    readonly botName?: string
+    readonly lastEventAt: number | null
+    readonly lastError: ConnectorStatusError | null
+  }
+  /** Top-level reconnect flag for consumers that do not read transport/platform. */
+  readonly reconnecting?: boolean
   readonly she: {
     readonly reachable: boolean
+    readonly connected?: boolean
     readonly state: string
     readonly protocolVersion?: string
     readonly serverVersion?: string
     readonly capabilities: readonly string[]
+    readonly lastHelloAt?: number
     readonly lastTransitionAt?: number
     readonly lastError: ConnectorStatusError | null
   }
+  /** Set when the HTTP status server is alive but initial startup failed. */
+  readonly startupFailure?: ConnectorStatusError | null
   /** Capabilities this connector can actually render, not just accept. */
   readonly capabilities: readonly string[]
 }

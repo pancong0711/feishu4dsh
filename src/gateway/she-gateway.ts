@@ -12,6 +12,7 @@ import { mayApprove } from '../acl.js'
 import type { CardActionEvent, ChannelPort, NormalizedMessage } from '../adapter.js'
 import {
   createFeishuChannelCore,
+  feishuChannelCapabilitySet,
   type FeishuChannelCore,
 } from '../channel/index.js'
 import {
@@ -70,8 +71,17 @@ function formValueOf(event: CardActionEvent): Record<string, unknown> | undefine
   return value as Record<string, unknown>
 }
 
-function contextOf(message: NormalizedMessage): FeishuSheContext {
+function contextOf(
+  message: NormalizedMessage,
+  identity: { readonly connectorId: string; readonly instanceLabel?: string; readonly version: string },
+): FeishuSheContext {
   return {
+    connectorId: identity.connectorId,
+    connectorVersion: identity.version,
+    ...(identity.instanceLabel === undefined ? {} : { instanceLabel: identity.instanceLabel }),
+    capabilities: feishuChannelCapabilitySet().capabilities,
+    eventId: message.messageId,
+    occurredAt: message.createTime,
     senderId: message.senderId,
     ...(message.senderName === undefined ? {} : { senderName: message.senderName }),
     chatId: message.chatId,
@@ -104,6 +114,7 @@ export class SheGateway {
   private reconnecting = false
   private transportError: ConnectorStatusError | null = null
   private startFailure: ConnectorStatusError | null = null
+  private lastHelloAt: number | null = null
 
   constructor(private readonly options: SheGatewayOptions) {
     this.copy = strings(options.config.feishu.locale)
@@ -227,6 +238,14 @@ export class SheGateway {
       channel: 'feishu',
       displayName: 'Feishu/Lark',
       version: this.options.version,
+      connectorId: this.options.config.connectorId,
+      ...(this.options.config.instanceLabel === undefined ? {} : { instanceLabel: this.options.config.instanceLabel }),
+      connectorInfo: {
+        id: this.options.config.connectorId,
+        channel: 'feishu',
+        version: this.options.version,
+        ...(this.options.config.instanceLabel === undefined ? {} : { instanceLabel: this.options.config.instanceLabel }),
+      },
       process: {
         state: processState,
         pid: process.pid,
@@ -242,15 +261,27 @@ export class SheGateway {
         lastOutboundAt: this.lastOutboundAt,
         lastError: this.transportError,
       },
+      platform: {
+        connected: this.connected,
+        reconnecting: this.reconnecting,
+        accountLabel: maskAccountId(this.options.config.feishu.appId),
+        ...(typeof bot?.name === 'string' && bot.name !== '' ? { botName: bot.name } : {}),
+        lastEventAt: this.lastInboundAt,
+        lastError: this.transportError,
+      },
+      reconnecting: this.reconnecting,
       she: {
         reachable: probe !== undefined,
+        connected: this.runtime.state === 'ready',
         state: this.runtime.state,
         ...(probe === undefined ? {} : { protocolVersion: probe.welcome.protocolVersion }),
         ...(probe === undefined ? {} : { serverVersion: probe.welcome.serverVersion }),
         capabilities: probe?.welcome.capabilities.values ?? [],
+        ...(this.lastHelloAt === null ? {} : { lastHelloAt: this.lastHelloAt }),
         lastTransitionAt: this.runtime.lastTransitionAt,
         lastError: sheError ?? startFailure,
       },
+      startupFailure: startFailure,
       capabilities: this.adapter.descriptor.capabilities.values,
       backend: 'she',
       feishuConnected: this.connected,
@@ -288,6 +319,8 @@ export class SheGateway {
         started.failure.code,
         '检查 SHE socket、token、gateway.v1 版本与必需能力',
       )
+    } else {
+      this.lastHelloAt = Date.now()
     }
     this.options.report(
       started.ok
@@ -314,6 +347,7 @@ export class SheGateway {
     }
     this.chatKinds.clear()
     this.startedAt = undefined
+    this.lastHelloAt = null
   }
 
   private wire(): void {
@@ -357,7 +391,7 @@ export class SheGateway {
     this.lastInboundAt = Date.now()
     this.reconnecting = false
     this.chatKinds.set(message.chatId, message.chatType)
-    const context = contextOf(message)
+    const context = contextOf(message, { ...this.options.config, version: this.options.version })
     if (text.startsWith('/')) {
       await this.runtime.dispatchInbound(commandInvocationFromFeishu({
         ...context,

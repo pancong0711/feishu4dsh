@@ -18,6 +18,7 @@ import type {
   SheGatewayInboundSink,
   SheRenderReceipt,
 } from '../../integrations/she/adapter.js'
+import type { ConnectorCapability } from '../../connector/capabilities.js'
 import { renderIntentAsText } from '../../integrations/she/text-render.js'
 import {
   commandInvocationFromDingTalk,
@@ -28,6 +29,9 @@ import type { DingTalkInboundMessage, DingTalkRenderPort, DingTalkSendTarget } f
 
 export interface DingTalkChannelAdapterOptions {
   readonly version: string
+  /** Stable connector-instance id; included in every inbound event. */
+  readonly connectorId?: string
+  readonly instanceLabel?: string
   readonly port: DingTalkRenderPort
   readonly onTaskEvent?: SheGatewayAdapter['onTaskEvent']
   readonly now?: () => number
@@ -52,11 +56,11 @@ function sendTargetOf(target: RenderTarget): DingTalkSendTarget {
   }
 }
 
-const DINGTALK_CAPABILITIES = [
+const DINGTALK_CAPABILITIES: readonly ConnectorCapability[] = [
   'text.inbound',
   'text.outbound',
   'markdown.outbound',
-] as const
+]
 
 export class DingTalkChannelAdapter implements SheGatewayAdapter {
   readonly descriptor: SheGatewayAdapter['descriptor']
@@ -66,11 +70,14 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
   constructor(private readonly options: DingTalkChannelAdapterOptions) {
     this.now = options.now ?? Date.now
     this.descriptor = {
-      adapterId: 'dingtalk4dsh',
+      adapterId: options.connectorId ?? 'dingtalk4dsh',
       displayName: 'DingTalk',
       version: options.version,
       capabilities: makeCapabilitySet(DINGTALK_CAPABILITIES),
-      extensions: { dingtalk: { transport: 'stream' } },
+      extensions: {
+        dingtalk: { transport: 'stream' },
+        ...(options.connectorId === undefined ? {} : { connectorId: options.connectorId }),
+      },
     }
   }
 
@@ -82,7 +89,12 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
   async dispatchInbound(message: DingTalkInboundMessage): Promise<void> {
     const sink = this.sink
     if (sink === undefined) throw new Error('DingTalk channel adapter is not started')
-    const context = contextFromDingTalkMessage(message)
+    const context = contextFromDingTalkMessage(message, {
+      ...(this.options.connectorId === undefined ? {} : { connectorId: this.options.connectorId }),
+      connectorVersion: this.options.version,
+      ...(this.options.instanceLabel === undefined ? {} : { instanceLabel: this.options.instanceLabel }),
+      capabilities: DINGTALK_CAPABILITIES,
+    })
     if (message.text.trim().startsWith('/')) {
       await sink.onInbound(commandInvocationFromDingTalk({
         ...context,

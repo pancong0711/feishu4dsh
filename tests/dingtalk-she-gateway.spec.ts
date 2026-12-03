@@ -118,6 +118,8 @@ function fakeClient() {
 function config(overrides: Partial<DingTalkGatewayConfig['dingtalk']> = {}): DingTalkGatewayConfig {
   return {
     connector: 'dingtalk4dsh',
+    connectorId: 'dingtalk-test',
+    instanceLabel: 'Test DingTalk bot',
     dingtalk: {
       clientId: 'id',
       clientSecret: 'secret',
@@ -180,6 +182,11 @@ describe('DingTalk SHE gateway', () => {
       kind: 'message',
       text: 'hello SHE',
       conversation: { id: 'dingtalk:cid-1', kind: 'group' },
+      connectorId: 'dingtalk-test',
+      channel: 'dingtalk',
+      eventType: 'message',
+      capabilities: expect.arrayContaining(['text.inbound', 'text.outbound']),
+      extensions: { connector: { connectorId: 'dingtalk-test', channel: 'dingtalk' } },
     })
     expect(gateway.health()).toMatchObject({
       schema: 1,
@@ -190,7 +197,11 @@ describe('DingTalk SHE gateway', () => {
       version: 'test',
       process: { state: 'running' },
       transport: { connected: true },
-      she: { reachable: true, state: 'ready', serverVersion: '0.3.1' },
+      connectorId: 'dingtalk-test',
+      connectorInfo: { id: 'dingtalk-test', channel: 'dingtalk', version: 'test' },
+      platform: { connected: true, reconnecting: false },
+      reconnecting: false,
+      she: { reachable: true, connected: true, state: 'ready', serverVersion: '0.3.1' },
     })
     await gateway.stop()
     expect(gateway.health().ok).toBe(false)

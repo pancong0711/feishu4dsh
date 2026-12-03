@@ -5,7 +5,7 @@
 
 import { createRequire } from 'node:module'
 import type { Context } from '@deepseek-ai/cordis'
-import { Config, resolveConfig, hasCredentials } from './config.js'
+import { Config, resolveConfig, hasChannelCredentials } from './config.js'
 
 /**
  * R44: the durable-state write seam for dsh 0.2.0. A plugin's settings section
@@ -77,9 +77,11 @@ export async function writeModelEfforts(
 }
 
 import type { ResolvedConfig } from './config.js'
-import { resolveAuthorization, describeAuthorization } from './acl.js'
-import { createFeishuPort } from './adapter.js'
+import { resolveAuthorization, describeAuthorization, type Authorization } from './acl.js'
+import { createFeishuPort, type ChannelPort } from './adapter.js'
 import { installBridge, type BridgeHost, type BridgeHooks } from './bridge.js'
+import { DingTalkDshPort } from './platforms/dingtalk/dsh-port.js'
+import { DingTalkStreamTransport } from './platforms/dingtalk/stream-transport.js'
 import { resolveLocale, strings } from './strings.js'
 
 /** Resolved configuration whose credentials are present. */
@@ -97,6 +99,36 @@ export const internals: {
   // Stamped lines: the operator console answers WHEN something happened, so
   // every line carries its own timestamp.
   notify: line => void process.stderr.write(`[${new Date().toLocaleString('sv-SE')}] ${line}\n`),
+}
+
+/**
+ * Build the DSH-facing channel port for the selected platform.
+ *
+ * This is the only backend-specific composition point. Both platforms emit the
+ * same `ChannelPort` contract, so the bridge and agent/session policy remain
+ * platform-neutral.
+ */
+export function createDshChannelPort(
+  config: ResolvedConfig,
+  authorization: Authorization,
+  report: (line: string) => void,
+  streamInitialText: string,
+): ChannelPort {
+  if (config.channel === 'dingtalk') {
+    const connectorId = config.connectorId.trim() === '' ? 'dingtalk4dsh' : config.connectorId
+    return new DingTalkDshPort({
+      connectorId,
+      transport: new DingTalkStreamTransport({
+        clientId: config.dingtalkClientId,
+        clientSecret: config.dingtalkClientSecret,
+        report,
+      }),
+      authorization,
+      requireMention: config.requireMention,
+      report,
+    })
+  }
+  return createFeishuPort(config, authorization, report, streamInitialText)
 }
 
 /**
@@ -140,10 +172,13 @@ export function apply(ctx: Context, config: Config): void {
     } | undefined
     const settingsScope = buildSettingsScope(settings, internals.notify)
 
-    if (!hasCredentials(resolved)) {
+    if (!hasChannelCredentials(resolved)) {
       internals.notify(
-        'feishu4dsh: no appId/appSecret configured — set FEISHU_APP_ID / '
-        + 'FEISHU_APP_SECRET (see docs/FEISHU-SETUP.md); the channel stays offline.',
+        resolved.channel === 'dingtalk'
+          ? 'feishu4dsh: no DingTalk credentials configured — set dingtalkClientId / '
+            + 'dingtalkClientSecret in the channel config; the channel stays offline.'
+          : 'feishu4dsh: no appId/appSecret configured — set FEISHU_APP_ID / '
+            + 'FEISHU_APP_SECRET (see docs/FEISHU-SETUP.md); the channel stays offline.',
       )
       return
     }
@@ -155,7 +190,7 @@ export function apply(ctx: Context, config: Config): void {
     // shared strings table here and hand it to the transport, so the adapter
     // never hard-codes text (and never falls back to the SDK's English default).
     const streamInitialText = strings(resolveLocale(resolved.locale)).streamInitial
-    const port = createFeishuPort(resolved, authorization, internals.notify, streamInitialText)
+    const port = createDshChannelPort(resolved, authorization, internals.notify, streamInitialText)
     const host: BridgeHost = {
       agents: ctx.agents,
       on: (name, listener) => (ctx.on as (name: string, listener: (...args: never[]) => unknown) => unknown)(name, listener),
@@ -215,8 +250,8 @@ export function apply(ctx: Context, config: Config): void {
       const identity = port.botIdentity
       internals.notify(
         identity === undefined
-          ? 'feishu4dsh: connected'
-          : `feishu4dsh: connected as ${identity.name} (${identity.openId})`,
+          ? `feishu4dsh: connected (${resolved.channel})`
+          : `feishu4dsh: connected as ${identity.name} (${identity.openId}) on ${resolved.channel}`,
       )
     } catch (error) {
       ctx.logger('feishu4dsh').error(

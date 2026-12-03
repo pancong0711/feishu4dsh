@@ -47,23 +47,45 @@
 ## 2.1 两种运行模式
 
 ```text
-dsh 模式：
-飞书 ⇄ src/adapter.ts / channel-core ⇄ src/bridge.ts ⇄ dsh host
+dsh 模式（channel: feishu | dingtalk）：
+平台 ⇄ PlatformAdapter ⇄ ChannelPort ⇄ src/bridge.ts ⇄ dsh host
 
-SHE 模式：
-飞书 ⇄ src/adapter.ts / channel-core ⇄ src/gateway/she-gateway.ts
-                                      ⇄ gateway.v1 ⇄ SHE control plane ⇄ agents
+SHE 模式（standalone gateway）：
+飞书 ⇄ FeishuChannelCore ⇄ FeishuSHEAdapter        ┐
+钉钉 ⇄ DingTalk Stream   ⇄ DingTalkSHEAdapter      ├⇄ gateway.v1 ⇄ SHE
+                                                    ┘
 ```
 
 SHE 模式不加载 `src/bridge.ts`、`src/host.ts` 或 Cordis/dsh 宿主；普通消息
 直接作为 `GatewayMessageEvent` 转给 SHE，斜杠输入作为 opaque command 透传。
 SHE 负责 conversation → agent 路由与所有命令语义，feishu4dsh 不解析 `/she`。
 
+### 2.2 多 Connector 分层（2026-12-03）
+
+```text
+Platform Adapters
+  Feishu / DingTalk（后续 WeCom/WeChat）
+        ↓
+Connector Core
+  ConnectorIdentity / ConnectorEvent / 能力集 / 去重 / 状态
+        ├─ DSH backend：ChannelPort/bridge → dsh host
+        └─ SHE backend：@she/protocol/gateway.v1 → SHE
+```
+
+- `src/connector/**` 定义平台中立的 `ConnectorIdentity`、`ConnectorEventMeta`、
+  capability 集与有界去重核心；不 import dsh，也不 import `@she/client`。
+- 平台适配器持有 SDK、secret、transport、平台入站归一化和平台渲染。
+- DSH backend 以 `ChannelPort` 为边界；SHE backend 以 `@she/protocol` 为边界。
+- 入站事件带顶层 `connectorId/channel/eventId/eventType/occurredAt/capabilities`，
+  并同步到 `extensions.connector` 以兼容旧 SHE protocol。
+- `connectorId + channel` 是多 App 隔离键；`actor.id` 只在同一 connector 内唯一。
+
 ## 3. 模块职责
 
 | 模块 | 职责 | 对应 Hermes 概念 |
 |---|---|---|
 | `src/adapter.ts` | 组装 `LarkChannel`、webhook 端点，暴露窄接口 `ChannelPort` | `gateway/platforms/feishu.py` 的传输职责 |
+| `src/connector/**` | 平台中立 connector 契约：identity、event envelope、capability 集和有界去重；不依赖平台 SDK/dsh/SHE | 通用 connector core |
 | `src/channel/capabilities.ts` | 平台无关的 channel capability 声明、能力协商 helper 与文本降级；不 import Feishu SDK/dsh/control-plane | 通用 platform capability 契约 |
 | `src/channel/core.ts` | 可复用 Feishu channel-core：`FeishuTransportConfig` + ACL → `ChannelPort`/`Authorization`；dsh 插件与 SHE standalone gateway 共用 | 平台通道核心 |
 | `src/gateway/**` | standalone `feishu4dsh-gateway`：SHE 模式入口、普通消息直传、卡片交互、RenderIntent、artifact 文件审批与 health | 外置 control-plane gateway |
@@ -83,6 +105,7 @@ SHE 负责 conversation → agent 路由与所有命令语义，feishu4dsh 不�
 | `src/host.ts` | dsh 宿主服务的窄契约（唯一适配面） | —（dsh 特有） |
 | `src/runtime.ts` | Cordis `apply`：bootstrap、settings、端口装配、拆卸 | —（dsh 特有） |
 | `src/integrations/she/**` | SHE `gateway.v1` 适配库：config/client、消息/命令/交互映射、RenderIntent→飞书、artifact、事件 cursor/快照恢复；只依赖 `@she/protocol`/`@she/client`，不承载 SHE 业务状态 | 外置 control-plane channel adapter |
+| `src/platforms/dingtalk/**` | DingTalk Stream Mode 平台层：SDK、消息归一化、SHE adapter、DSH ChannelPort、headless CLI/status；同一 SessionWebhook 目标不进入 SHE | 钉钉平台 adapter |
 
 ## 4. 能力映射：Hermes 飞书适配器 → 本插件
 

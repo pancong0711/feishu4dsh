@@ -1,12 +1,24 @@
 # 配置参考
 
-feishu4dsh 的配置由 Cordis profile patch / settings 提供，凭据建议通过环境文件注入。字段分为传输、会话、工作区、输出、审批与文案几类。
+feishu4dsh 的配置由 Cordis profile patch / settings 提供，凭据建议通过环境文件注入。
+字段分为平台选择、传输、会话、工作区、输出、审批与文案几类。
+
+## 平台选择与 connector 身份
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `channel` | `feishu` | 当前活跃平台：`feishu` / `dingtalk`；一个插件进程只运行一个活跃平台 |
+| `connectorId` | 空 → 平台默认值 | 稳定 connector 实例 id；多 App / 多机器人部署必须显式配置且全局唯一 |
+| `instanceLabel` | 空 | 人类可读实例标签；不得放 secret |
+
+`connectorId` 会进入入站事件、SHE 路由和 connector 状态。多飞书 App 的核心隔离是
+`connectorId + channel`；不能假设不同 App 的 `open_id`/chat id 全局唯一。
 
 ## 传输与凭据
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `appId` | — | 飞书/Lark 自建应用 App ID |
+| `appId` | — | 飞书/Lark 自建应用 App ID（`channel: feishu`） |
 | `appSecret` | — | 飞书/Lark App Secret；建议放 systemd EnvironmentFile |
 | `domain` | `feishu` | `feishu` 或 `lark` |
 | `connectionMode` | `websocket` | `websocket` 长连接或 `webhook` |
@@ -14,6 +26,9 @@ feishu4dsh 的配置由 Cordis profile patch / settings 提供，凭据建议通
 | `encryptKey` | — | webhook 模式加密 key |
 | `webhookPort` | `3081` | webhook 监听端口 |
 | `requireMention` | `true` | 群聊是否必须 @ 机器人 |
+| `dingtalkClientId` | — | 钉钉机器人 Client ID / AppKey（`channel: dingtalk`） |
+| `dingtalkClientSecret` | — | 钉钉机器人 Client Secret / AppSecret；建议放 0600 env 文件 |
+| `dingtalkRobotCode` | — | 钉钉机器人 code；原生卡片/主动推送后续使用 |
 
 ## 会话与工作区
 
@@ -84,6 +99,23 @@ feishu4dsh 的配置由 Cordis profile patch / settings 提供，凭据建议通
         # approvers: ['ou_admin']
 ```
 
+钉钉 DSH 模式示例：
+
+```yaml
+- insert:
+    - id: feishu4dsh
+      name: 'feishu4dsh'
+      config:
+        channel: dingtalk
+        connectorId: dingtalk-support
+        instanceLabel: Support bot
+        dingtalkClientId: !!js process.env.DINGTALK_CLIENT_ID
+        dingtalkClientSecret: !!js process.env.DINGTALK_CLIENT_SECRET
+        dingtalkRobotCode: !!js process.env.DINGTALK_ROBOT_CODE
+        sessionScope: chat-thread
+        requireMention: true
+```
+
 > `!!js` 表示配置解析期求值；单感叹号 `!js` 语义不同，勿混用。
 
 ## SHE standalone gateway（独立进程）
@@ -102,6 +134,8 @@ feishu4dsh-gateway
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `FEISHU4DSH_BACKEND` | `she` | 独立入口只接受 `she`；dsh 模式继续使用 dsh 插件 |
+| `FEISHU4DSH_CONNECTOR_ID` | `feishu4dsh` | 稳定 connector 实例 id；多 App 必须唯一 |
+| `FEISHU4DSH_INSTANCE_LABEL` | — | 状态中展示的实例标签 |
 | `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | — | 必填；只保存在 gateway 进程 |
 | `FEISHU_DOMAIN` | `feishu` | `feishu` / `lark` |
 | `FEISHU_CONNECTION_MODE` | `websocket` | `websocket` / `webhook` |
@@ -158,7 +192,8 @@ transport/cards/files/ACL 实现。
 | `GET /ready` | readiness：`ok === true` 才就绪 | ready 200；否则 503 |
 
 `/status` 的关键字段：`schema`、`ok`、`checkedAt`、`connector`、`channel`、
-`version`、`process`、`transport`、`she`、`capabilities`。`ok` 只有在
+`version`、`connectorId`（可选）、`connectorInfo`（可选）、`process`、`transport`、
+`platform`（通用别名）、`reconnecting`、`she`、`startupFailure`、`capabilities`。`ok` 只有在
 进程已启动、飞书 transport 已连接且未处于 reconnecting、SHE runtime ready、
 协议和必需能力均兼容时才为 true；不能把 `/health` 的 HTTP 200 当作飞书已连接。
 
@@ -191,6 +226,78 @@ feishu4dsh-gateway --env-file ~/.config/feishu4dsh/feishu4dsh.env
 显式 env 文件必须是绝对路径、普通文件，且不能被 group/world 读取；文件值优先于
 继承的进程环境。缺少 `FEISHU4DSH_ENV_FILE` / `--env-file` 时保持原有 `process.env`
 行为。状态、fatal 日志和 CLI 输出统一做 secret 脱敏。
+
+
+## 钉钉 standalone gateway（SHE 模式）
+
+钉钉 connector 与飞书 connector 共用 SHE client、事件流、cursor/snapshot、task/topic
+关联、状态 server、脱敏和 env 文件规则。平台层负责 DingTalk Stream SDK、消息归一化、
+`sessionWebhook` 回复、ACL 和平台能力；SHE 只接收结构化事件并返回 RenderIntent。
+
+```sh
+DINGTALK_CLIENT_ID=xxx \
+DINGTALK_CLIENT_SECRET=xxx \
+DINGTALK_CONNECTOR_ID=dingtalk-support \
+SHE_CONTROL_SOCKET=/run/user/1000/she/control.sock \
+dingtalk4dsh-gateway --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
+```
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `DINGTALK_CLIENT_ID` / `DINGTALK_CLIENT_SECRET` | — | 必填；只保存在 connector 进程 |
+| `DINGTALK_ROBOT_CODE` | — | 机器人 code；首期文本不依赖，后续主动推送/卡片使用 |
+| `DINGTALK_CONNECTOR_ID` | `dingtalk4dsh` | 稳定 connector 实例 id |
+| `DINGTALK_INSTANCE_LABEL` | — | 状态展示标签 |
+| `DINGTALK_REQUIRE_MENTION` | `true` | 群聊是否必须 @ 机器人 |
+| `DINGTALK_ALLOWED_SENDER_IDS` | 空 | sender staff id 白名单，逗号分隔 |
+| `DINGTALK_ALLOWED_CONVERSATION_IDS` | 空 | conversation id 白名单，逗号分隔 |
+| `DINGTALK_HEALTH_PORT` | 未启用 | 可选 `127.0.0.1` 状态端口 |
+| `DINGTALK4DSH_ENV_FILE` | 未设置 | 可选 0600 env 文件绝对路径；也可用 `--env-file` |
+| `SHE_CONTROL_SOCKET` / `SHE_TOKEN_FILE` / `SHE_TIMEOUT_MS` | 同飞书 | SHE gateway.v1 连接 |
+| `DINGTALK_SHE_CURSOR_FILE` | `$XDG_STATE_HOME/dingtalk4dsh/she-events.cursor` | 事件游标，0600 原子写 |
+
+Headless CLI：
+
+```sh
+dingtalk4dsh-gateway --version
+dingtalk4dsh-gateway --check-config --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
+dingtalk4dsh-gateway --doctor-json --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
+dingtalk4dsh-gateway --status-json --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
+```
+
+首期能力：`text.inbound`、`text.outbound`、`markdown.outbound`。卡片、文件、审批、
+图片、reaction 和主动推送不声明支持；收到不支持的 RenderIntent 时返回可读文本或明确
+错误，不静默丢弃。`sessionWebhook` 只在 connector 内存中用于回复，不写入状态、日志、
+SHE 数据库或 agent prompt。
+
+## 入站事件 envelope（多 Connector）
+
+每个平台适配器输出统一元数据；SHE backend 将其放入 gateway.v1 事件的顶层字段，
+并同步一份到 `extensions.connector` 以兼容尚未升级的 SHE：
+
+```json
+{
+  "schema": 1,
+  "connectorId": "feishu-owner",
+  "channel": "feishu",
+  "eventId": "om_xxx",
+  "eventType": "message",
+  "occurredAt": 1790000000000,
+  "capabilities": ["text.inbound", "text.outbound"],
+  "extensions": {
+    "connector": {
+      "connectorId": "feishu-owner",
+      "channel": "feishu",
+      "eventId": "om_xxx",
+      "eventType": "message",
+      "occurredAt": 1790000000000
+    }
+  }
+}
+```
+
+`eventId` 在同一 connector 内唯一；`connectorId + channel` 是 SHE 身份/路由隔离键。
+平台原始字段只进入 `extensions.<platform>`，不进入通用字段。
 
 ## 边界
 

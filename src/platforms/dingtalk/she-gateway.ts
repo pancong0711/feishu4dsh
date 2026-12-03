@@ -56,6 +56,8 @@ export class DingTalkSheGateway {
   private startedAt: number | undefined
   private lastOutboundAt: number | null = null
   private lastTransportError: ConnectorStatusError | null = null
+  private lastHelloAt: number | null = null
+  private startFailure: ConnectorStatusError | null = null
 
   constructor(private readonly options: DingTalkGatewayOptions) {
     if (options.transport === undefined) {
@@ -76,6 +78,8 @@ export class DingTalkSheGateway {
     }
     this.adapter = new DingTalkChannelAdapter({
       version: options.version,
+      connectorId: options.config.connectorId,
+      ...(options.config.instanceLabel === undefined ? {} : { instanceLabel: options.config.instanceLabel }),
       port: trackedPort,
     })
     const createClient = options.createClient ?? (config => createSheClient(config))
@@ -102,17 +106,38 @@ export class DingTalkSheGateway {
     const transportError = transport.lastError === null
       ? this.lastTransportError
       : statusErrorOf(new Error(transport.lastError), 'dingtalk_transport_error', '检查钉钉应用状态与 Stream 长连接')
-    const sheError = this.runtime.lastError === undefined
+    const missing = probe?.missing ?? []
+    const capabilityError: ConnectorStatusError | null = missing.length === 0
       ? null
-      : statusErrorOf(this.runtime.lastError, 'she_runtime_error', '检查 SHE socket、token 与 gateway.v1 兼容性')
+      : {
+          code: 'she_capability_missing',
+          message: `SHE is missing required capabilities: ${missing.join(', ')}`,
+          retryable: false,
+          remediation: '升级 SHE 或 dingtalk4dsh 到能力集兼容的版本',
+        }
+    const sheError = capabilityError ?? (this.runtime.lastError === undefined
+      ? null
+      : statusErrorOf(this.runtime.lastError, 'she_runtime_error', '检查 SHE socket、token 与 gateway.v1 兼容性'))
     return {
       schema: 1,
-      ok: this.started && transport.connected && this.runtime.state === 'ready' && sheError === null,
+      ok: this.started
+        && transport.connected
+        && !transport.reconnecting
+        && this.runtime.state === 'ready'
+        && missing.length === 0,
       checkedAt: Date.now(),
       connector: 'dingtalk4dsh',
       channel: 'dingtalk',
       displayName: 'DingTalk',
       version: this.options.version,
+      connectorId: this.options.config.connectorId,
+      ...(this.options.config.instanceLabel === undefined ? {} : { instanceLabel: this.options.config.instanceLabel }),
+      connectorInfo: {
+        id: this.options.config.connectorId,
+        channel: 'dingtalk',
+        version: this.options.version,
+        ...(this.options.config.instanceLabel === undefined ? {} : { instanceLabel: this.options.config.instanceLabel }),
+      },
       process: {
         state: processState,
         pid: process.pid,
@@ -127,15 +152,26 @@ export class DingTalkSheGateway {
         lastOutboundAt: this.lastOutboundAt,
         lastError: transportError,
       },
+      platform: {
+        connected: transport.connected,
+        reconnecting: transport.reconnecting,
+        accountLabel: maskAccountId(this.options.config.dingtalk.clientId),
+        lastEventAt: transport.lastInboundAt,
+        lastError: transportError,
+      },
+      reconnecting: transport.reconnecting,
       she: {
         reachable: probe !== undefined,
+        connected: this.runtime.state === 'ready',
         state: this.runtime.state,
         ...(probe === undefined ? {} : { protocolVersion: probe.welcome.protocolVersion }),
         ...(probe === undefined ? {} : { serverVersion: probe.welcome.serverVersion }),
         capabilities: probe?.welcome.capabilities.values ?? [],
+        ...(this.lastHelloAt === null ? {} : { lastHelloAt: this.lastHelloAt }),
         lastTransitionAt: this.runtime.lastTransitionAt,
         lastError: sheError,
       },
+      startupFailure: this.startFailure,
       capabilities: this.adapter.descriptor.capabilities.values,
     }
   }
@@ -152,7 +188,10 @@ export class DingTalkSheGateway {
   async start(): Promise<SheRuntimeStartResult> {
     if (this.started) throw new Error('DingTalk SHE gateway is already started')
     const result = await this.runtime.start()
-    if (!result.ok) return result
+    if (!result.ok) {
+      this.startFailure = statusErrorOf(result.failure, result.failure.code, '检查 SHE socket、token 与 gateway.v1 兼容性')
+      return result
+    }
     try {
       await this.transport.start(message => {
         void this.handleInbound(message).catch(error => {
@@ -163,11 +202,13 @@ export class DingTalkSheGateway {
       })
       this.started = true
       this.startedAt = Date.now()
+      this.lastHelloAt = Date.now()
       this.options.report(
         `dingtalk4dsh: ready (SHE ${result.probe.welcome.serverVersion})`,
       )
       return result
     } catch (error) {
+      this.startFailure = statusErrorOf(error, 'dingtalk_connect_failed', '检查钉钉 Client ID/Secret、机器人能力与 Stream 长连接')
       await this.runtime.stop().catch(() => undefined)
       throw error
     }
@@ -197,6 +238,7 @@ export class DingTalkSheGateway {
   async stop(): Promise<void> {
     this.started = false
     this.startedAt = undefined
+    this.lastHelloAt = null
     await this.transport.stop().catch(() => undefined)
     await this.runtime.stop().catch(() => undefined)
   }

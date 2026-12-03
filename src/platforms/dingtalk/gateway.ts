@@ -14,9 +14,23 @@ import type {
   GatewayMessageEvent,
   ReplyContext,
 } from '@she/protocol'
+import type { ConnectorCapability } from '../../connector/capabilities.js'
+import {
+  connectorEventMeta,
+  connectorExtensionOf,
+  newConnectorEventId,
+  type ConnectorEventMeta,
+  type ConnectorIdentity,
+} from '../../connector/types.js'
 import type { DingTalkInboundMessage } from './types.js'
 
 export interface DingTalkSheContext {
+  readonly connectorId?: string
+  readonly connectorVersion?: string
+  readonly instanceLabel?: string
+  readonly eventId?: string
+  readonly occurredAt?: number
+  readonly capabilities?: readonly ConnectorCapability[]
   readonly senderId: string
   readonly senderName?: string
   readonly conversationId: string
@@ -32,6 +46,46 @@ function dingTalkExtensions(input: DingTalkSheContext): Readonly<Record<string, 
       conversationType: input.conversationType,
       ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
       ...(input.robotCode === undefined ? {} : { robotCode: input.robotCode }),
+    },
+  }
+}
+
+function connectorIdentityOf(input: DingTalkSheContext): ConnectorIdentity | undefined {
+  if (input.connectorId === undefined || input.connectorId.trim() === '') return undefined
+  return {
+    id: input.connectorId,
+    channel: 'dingtalk',
+    version: input.connectorVersion ?? 'unknown',
+    ...(input.instanceLabel === undefined ? {} : { instanceLabel: input.instanceLabel }),
+  }
+}
+
+function withConnectorMeta<T extends { readonly extensions?: Readonly<Record<string, unknown>> }>(
+  event: T,
+  input: DingTalkSheContext,
+  eventType: 'message' | 'command',
+  fallbackEventId: string,
+): T & Partial<ConnectorEventMeta> {
+  const identity = connectorIdentityOf(input)
+  if (identity === undefined) return event
+  const meta = connectorEventMeta({
+    identity,
+    eventId: input.eventId,
+    occurredAt: input.occurredAt,
+    ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
+  }, eventType, fallbackEventId)
+  return {
+    ...event,
+    schema: meta.schema,
+    connectorId: meta.connectorId,
+    channel: meta.channel,
+    eventId: meta.eventId,
+    eventType: meta.eventType,
+    occurredAt: meta.occurredAt,
+    capabilities: meta.capabilities,
+    extensions: {
+      ...event.extensions,
+      ...connectorExtensionOf(meta, identity),
     },
   }
 }
@@ -75,7 +129,7 @@ function idempotencyKeyOf(input: DingTalkSheContext): string | undefined {
 
 export function messageEventFromDingTalk(input: DingTalkMessageInput): GatewayMessageEvent {
   const replyTo = replyContextFromDingTalk(input)
-  return {
+  const event: GatewayMessageEvent = {
     kind: 'message',
     requestId: input.requestId ?? randomUUID(),
     ...(input.idempotencyKey === undefined
@@ -87,11 +141,12 @@ export function messageEventFromDingTalk(input: DingTalkMessageInput): GatewayMe
     text: input.text,
     extensions: dingTalkExtensions(input),
   }
+  return withConnectorMeta(event, input, 'message', input.messageId ?? newConnectorEventId())
 }
 
 export function commandInvocationFromDingTalk(input: DingTalkCommandInput): GatewayCommandInvocation {
   const replyTo = replyContextFromDingTalk(input)
-  return {
+  const event: GatewayCommandInvocation = {
     kind: 'command',
     requestId: input.requestId ?? randomUUID(),
     ...(input.idempotencyKey === undefined
@@ -103,11 +158,23 @@ export function commandInvocationFromDingTalk(input: DingTalkCommandInput): Gate
     rawCommand: input.rawCommand,
     extensions: dingTalkExtensions(input),
   }
+  return withConnectorMeta(event, input, 'command', input.messageId ?? newConnectorEventId())
 }
 
 /** Build reusable mapping context from one normalized inbound message. */
-export function contextFromDingTalkMessage(message: DingTalkInboundMessage): DingTalkSheContext {
+export function contextFromDingTalkMessage(
+  message: DingTalkInboundMessage,
+  identity: {
+    readonly connectorId?: string
+    readonly connectorVersion?: string
+    readonly instanceLabel?: string
+    readonly capabilities?: readonly ConnectorCapability[]
+  } = {},
+): DingTalkSheContext {
   return {
+    ...identity,
+    eventId: message.messageId,
+    ...(message.createAt === undefined ? {} : { occurredAt: message.createAt }),
     senderId: message.senderId,
     ...(message.senderName === undefined ? {} : { senderName: message.senderName }),
     conversationId: message.conversationId,

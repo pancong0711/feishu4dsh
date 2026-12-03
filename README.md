@@ -1,23 +1,27 @@
-# feishu4dsh · 飞书 / Lark 通道 gateway
+# feishu4dsh · 飞书 / Lark / 钉钉通道 gateway
 
-面向 dsh / SHE 的飞书通道层：消息、话题、卡片、文件与审批都在飞书侧完成。
-同一个飞书机器人只绑定一个后端——dsh 或 SHE，二者不会同时运行。
+面向 dsh / SHE 的多平台通道层：飞书消息、话题、卡片、文件与审批在飞书侧完成；
+钉钉首期提供 Stream Mode 文本双向。飞书仍是默认平台，钉钉通过显式配置启用。
 
 > **边界说明**：SHE agent control plane（任务队列、agent/sandbox/broker）在独立项目
-> `2611she`，SHE 自己负责会话→agent 路由与命令语义。feishu4dsh 只做飞书通道。
+> `2611she`，SHE 自己负责会话→agent 路由与命令语义。feishu4dsh 只做平台通道。
 
-## 两种部署模式
+## 部署形态
 
 ```text
-dsh 模式（现有 dsh 插件）：
+DSH 模式（默认飞书）：
 飞书/Lark  ⇄  feishu4dsh  ⇄  dsh agent/session
 
+DSH 模式（可选钉钉）：
+钉钉 Stream ⇄  feishu4dsh（channel: dingtalk） ⇄  dsh agent/session
+
 SHE 模式（standalone gateway）：
-飞书/Lark  ⇄  feishu4dsh-gateway  ⇄  gateway.v1  ⇄  SHE control plane ⇄ agents
+飞书/Lark 或钉钉 Stream ⇄  对应 connector  ⇄  gateway.v1  ⇄  SHE control plane
 ```
 
-- 两种模式共用同一套飞书 transport、卡片、文件与 ACL 代码；
-- 一个飞书 App / 机器人只能选择一种模式；
+- 飞书和钉钉共用 connector envelope、能力协商、状态、脱敏和 SHE backend；
+- 一个 connector 实例只绑定一个平台应用/机器人，一个进程只运行一个活跃平台；
+- DSH 入口默认 `channel: feishu`，现有用户升级后行为不变；
 - SHE 模式不需要 dsh，也没有 `/she` 前缀；普通消息直接进入 SHE。
 
 ## dsh 模式快速开始
@@ -27,11 +31,25 @@ SHE 模式（standalone gateway）：
 dsh plugin --profile feishu4dsh add feishu4dsh
 ```
 
-最小配置：
+默认飞书配置：
 
 ```yaml
+channel: feishu       # 默认值；现有部署可省略
 appId: cli_xxx
 appSecret: xxx
+sessionScope: chat-thread
+requireMention: true
+connectorId: feishu-owner   # 多 App 时必填且唯一
+```
+
+可选钉钉配置：
+
+```yaml
+channel: dingtalk
+connectorId: dingtalk-support
+dingtalkClientId: xxx
+dingtalkClientSecret: xxx
+dingtalkRobotCode: xxx
 sessionScope: chat-thread
 requireMention: true
 ```
@@ -77,6 +95,8 @@ bash scripts/install-user-services.sh --enable
 | 服务信息 | `/info` 只读展示插件版本、传输、工作区与 service/journal 命令 |
 | i18n | `locale: auto` 自动跟随读者语言 |
 | SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；不需要 `/she` |
+| 多平台选择 | `channel: feishu`（默认）/ `channel: dingtalk`；同一套 connector identity、capability、状态和 DSH/SHE backend |
+| 钉钉文本 | DSH 与 SHE 均可接入 DingTalk Stream Mode；首期文本/Markdown 双向，卡片/文件/审批后续补齐 |
 
 ## SHE 模式快速开始
 
@@ -100,6 +120,46 @@ feishu4dsh-gateway
   剩余多 agent/`/agent`/`/new`、入站附件与真机验收，详见 [docs/CONFIG.md](docs/CONFIG.md)；
 - 本轮入站支持文本与斜杠命令；图片/文件入站仍需 SHE attachment upload 契约，
   不会伪装为已支持。
+
+状态与 headless 运维：
+
+```sh
+feishu4dsh-gateway --check-config --env-file ~/.config/feishu4dsh/feishu4dsh.env
+feishu4dsh-gateway --doctor-json --env-file ~/.config/feishu4dsh/feishu4dsh.env
+```
+
+配置 `FEISHU4DSH_HEALTH_PORT` 后，connector 只绑定 `127.0.0.1` 并提供：
+
+- `/health`：liveness，HTTP 200 仅代表进程活着；
+- `/status`：完整结构化状态，业务是否就绪看 `ok`；
+- `/ready`：readiness，未就绪返回 503。
+
+connector 设计为 companion/systemd 托管的前台 headless 进程，不自行 daemonize、不打开浏览器。
+
+## 钉钉 connector（首期）
+
+仓库内提供两条复用同一平台层的路径：
+
+```text
+DSH:  dingtalk Stream ⇄ DingTalkDshPort ⇄ dsh bridge/agent
+SHE:  dingtalk Stream ⇄ DingTalkSHEAdapter ⇄ gateway.v1 ⇄ SHE
+```
+
+SHE standalone：
+
+```sh
+pnpm build
+set -a; . ~/.config/dingtalk4dsh/dingtalk4dsh.env; set +a
+dingtalk4dsh-gateway
+# 可选 loopback 状态：http://127.0.0.1:<DINGTALK_HEALTH_PORT>/health
+```
+
+DSH profile：把 `channel` 设为 `dingtalk`，并配置 `dingtalkClientId` /
+`dingtalkClientSecret` / `dingtalkRobotCode`。飞书默认路径不变。
+
+钉钉首期只声明 `text.inbound`、`text.outbound`、`markdown.outbound`；
+卡片、文件、审批、图片和主动推送会明确降级或报 unsupported，不会伪装为已支持。
+`sessionWebhook` 只保存在 connector 进程内，不进入 SHE 数据库、日志或 agent prompt。
 
 ## 安全边界（要点）
 

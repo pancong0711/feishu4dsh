@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.24.0 (2026-12-03)
+
+**多 Connector 基础 + 钉钉 DSH/SHE 双向复用**
+
+- 新增 `src/connector/**` 平台中立契约：`ConnectorIdentity`、`ConnectorEventMeta`、
+  统一 capability 集（含 `image.inbound` / `image.outbound`）和有界事件去重核心。
+- 入站事件新增顶层 `schema/connectorId/channel/eventId/eventType/occurredAt/capabilities`，
+  并同步到 `extensions.connector` 兼容旧 SHE；多 App 用 `connectorId + channel` 隔离。
+- Feishu 与 DingTalk 均支持稳定 `connectorId` / `instanceLabel`；状态新增
+  `connectorInfo`、`platform.lastEventAt`、`reconnecting`、`startupFailure`、
+  `she.connected` / `she.lastHelloAt` 等 additive 字段。
+- DingTalk 新增 DSH backend（`DingTalkDshPort`）：Stream Mode 文本入站映射为
+  dsh `NormalizedMessage`，DSH 文本输出回落为钉钉单条消息；平台配置支持
+  `channel: dingtalk`，飞书默认路径不变。
+- DingTalk 新增 headless CLI / env 文件 / doctor / status-json、启动失败状态保留、
+  ACL/mention/reject 与 sessionWebhook 回复路径；`sessionWebhook` 不离开 connector 进程。
+- 抽取共享 `platforms/env-file` 与 `platforms/redaction`；钉钉与飞书共用 0600 env、
+  secret 值脱敏和状态 server。
+- 文档：README / CONFIG / ARCHITECTURE / TROUBLESHOOTING 与多 Connector 规划/实施记录。
+- 验证：`tsc -b` ✓，Vitest **43 files / 475 tests** ✓。
+
 ## Unreleased (2026-11-27)
 
 **R72：feishu4dsh 唯一飞书 gateway + SHE standalone 直连模式**

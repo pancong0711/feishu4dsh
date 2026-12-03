@@ -17,6 +17,7 @@
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
+| 0.24.0 | 2026-12-03 | **多 Connector 基础 + 钉钉 DSH/SHE 复用**：平台中立 ConnectorEvent/Identity/Capability/去重、connectorId/channel 隔离、统一 status additive 字段、钉钉 DSH ChannelPort 与 headless CLI/env/status、飞书默认不变；43 files / 475 tests |
 | Unreleased | 2026-11-27 | **R72 唯一飞书 gateway + SHE 直连模式**：channel-core 抽取、standalone `feishu4dsh-gateway`、普通消息无需 `/she`、artifact/file 审批发送、SHE packages.1（protocol 0.1.1/client 0.1.2）；SHE `/v1/messages` 与 message→task/topic 回执关联已完成；多 agent 路由另列 |
 | 0.23.1 | 2026-11-25 | **SHE 移除后对账**：清理构建残留、发布快照清理 lib、安装器恢复 FragmentPath 核对、`/info` 回归去硬编码；核心飞书 ↔ dsh 文件未变，377/377 |
 | 0.23.0 | 2026-11-25 | **移除 SHE 业务**：`/she`、secretary、control-plane client、sandbox/broker 脚本与 `@she/*` 依赖迁出 feishu4dsh；只保留飞书 ↔ dsh 通道；`/info` 与安装器收敛；377/377 |

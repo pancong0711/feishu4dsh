@@ -1,7 +1,7 @@
 {
   "name": "feishu4dsh",
-  "description": "Feishu/Lark channel gateway for DeepSeek Harness and the SHE control plane: chats drive dsh agents, or connect directly to SHE gateway.v1 with cards, approvals, files and thread anchoring",
-  "version": "0.23.1",
+  "description": "Feishu/Lark and DingTalk channel gateway for DeepSeek Harness and the SHE control plane: platform connectors drive dsh agents or connect directly to SHE gateway.v1",
+  "version": "0.24.0",
   "type": "module",
   "keywords": [
     "dsh",
@@ -14,6 +14,7 @@
     "channel",
     "she",
     "chatbot",
+    "dingtalk",
     "im-bot",
     "cordis",
     "ai-agent"
@@ -56,6 +57,10 @@
     "./dingtalk": {
       "types": "./lib/platforms/dingtalk/index.d.ts",
       "default": "./lib/platforms/dingtalk/index.js"
+    },
+    "./connector": {
+      "types": "./lib/connector/index.d.ts",
+      "default": "./lib/connector/index.js"
     }
   },
   "files": [

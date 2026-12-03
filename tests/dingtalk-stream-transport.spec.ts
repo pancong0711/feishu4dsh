@@ -121,7 +121,7 @@ describe('DingTalk Stream transport', () => {
     expect(requests[0]?.url).toContain('access_token=x')
     expect(JSON.parse(String(requests[0]?.init?.body))).toEqual({
       msgtype: 'markdown',
-      markdown: { title: 'SHE', text: '**done**' },
+      markdown: { title: 'Agent', text: '**done**' },
     })
     await transport.stop()
   })

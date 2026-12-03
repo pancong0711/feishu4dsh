@@ -8,13 +8,18 @@
  * @module feishu4dsh/gateway/config
  */
 
-import { readFile, stat } from 'node:fs/promises'
-import { isAbsolute } from 'node:path'
 import {
   resolveSheCursorFile,
   resolveSheIntegrationConfig,
   type SheIntegrationConfig,
 } from '../integrations/she/config.js'
+import {
+  ConnectorEnvFileError,
+  loadConnectorEnvFile,
+  parseConnectorEnvFile,
+  resolveConnectorEnvironmentAt,
+  type ResolvedConnectorEnvironment,
+} from '../platforms/env-file.js'
 import type { FeishuTransportConfig } from '../adapter.js'
 import type { Locale } from '../strings.js'
 
@@ -31,6 +36,10 @@ export interface SheGatewayFeishuConfig extends FeishuTransportConfig {
 /** Fully resolved standalone gateway config. */
 export interface SheGatewayConfig {
   readonly backend: 'she'
+  /** Stable connector-instance id used by SHE routing and multi-App isolation. */
+  readonly connectorId: string
+  /** Human-facing instance label; never a secret. */
+  readonly instanceLabel?: string
   readonly feishu: SheGatewayFeishuConfig
   readonly she: SheIntegrationConfig
   readonly cursorFile: string
@@ -133,8 +142,12 @@ export function loadSheGatewayConfig(
   const healthPort = valueOf(env, 'FEISHU4DSH_HEALTH_PORT') === undefined
     ? undefined
     : positiveInteger(env, 'FEISHU4DSH_HEALTH_PORT', 9090, 1)
+  const connectorId = valueOf(env, 'FEISHU4DSH_CONNECTOR_ID') ?? 'feishu4dsh'
+  const instanceLabel = valueOf(env, 'FEISHU4DSH_INSTANCE_LABEL')
   return {
     backend: 'she',
+    connectorId,
+    ...(instanceLabel === undefined ? {} : { instanceLabel }),
     feishu: {
       appId,
       appSecret,
@@ -160,56 +173,22 @@ export function loadSheGatewayConfig(
 
 /** Parse dotenv-style key/value content without interpolation or side effects. */
 export function parseGatewayEnvFile(text: string): Record<string, string> {
-  const result: Record<string, string> = {}
-  for (const raw of String(text).split(/\r?\n/)) {
-    const line = raw.trim()
-    if (line === '' || line.startsWith('#')) continue
-    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line)
-    if (match === null) continue
-    const name = match[1]
-    if (name === undefined) continue
-    let value = match[2]?.trim() ?? ''
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1)
-    }
-    result[name] = value
-  }
-  return result
+  return parseConnectorEnvFile(text)
 }
 
-/**
- * Load an explicitly selected connector env file.
- *
- * The file is read only by the connector process. Companion passes a path and
- * never receives the parsed secret values from this API.
- */
+/** Load an explicitly selected connector env file. */
 export async function loadGatewayEnvFile(path: string): Promise<Record<string, string>> {
-  if (!isAbsolute(path)) throw new SheGatewayConfigError('FEISHU4DSH_ENV_FILE must be an absolute path')
-  let info
   try {
-    info = await stat(path)
+    return await loadConnectorEnvFile(path)
   } catch (error) {
-    throw new SheGatewayConfigError(
-      `connector env file is unavailable: ${error instanceof Error ? error.message : String(error)}`,
-    )
-  }
-  if (!info.isFile()) throw new SheGatewayConfigError('connector env file must be a regular file')
-  if ((info.mode & 0o077) !== 0) {
-    throw new SheGatewayConfigError('connector env file must not be readable by group or others', 'config_file_insecure')
-  }
-  try {
-    return parseGatewayEnvFile(await readFile(path, 'utf8'))
-  } catch (error) {
-    throw new SheGatewayConfigError(
-      `connector env file could not be read: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    if (error instanceof ConnectorEnvFileError) {
+      throw new SheGatewayConfigError(error.message, error.code)
+    }
+    throw error
   }
 }
 
-export interface ResolvedConnectorEnvironment {
-  readonly env: Record<string, string | undefined>
-  readonly envFile?: string
-}
+export type { ResolvedConnectorEnvironment }
 
 /**
  * Merge an explicit env file over process environment.
@@ -222,10 +201,14 @@ export async function resolveConnectorEnvironment(
   inputEnv: Record<string, string | undefined> = process.env,
   envFile?: string,
 ): Promise<ResolvedConnectorEnvironment> {
-  const selected = envFile?.trim() || inputEnv.FEISHU4DSH_ENV_FILE?.trim() || ''
-  if (selected === '') return { env: inputEnv }
-  const fileEnv = await loadGatewayEnvFile(selected)
-  return { env: { ...inputEnv, ...fileEnv, FEISHU4DSH_ENV_FILE: selected }, envFile: selected }
+  try {
+    return await resolveConnectorEnvironmentAt(inputEnv, envFile, 'FEISHU4DSH_ENV_FILE')
+  } catch (error) {
+    if (error instanceof ConnectorEnvFileError) {
+      throw new SheGatewayConfigError(error.message, error.code)
+    }
+    throw error
+  }
 }
 
 function maskId(value: string): string {
@@ -240,6 +223,8 @@ export function safeGatewayConfigSummary(
   return {
     schema: 1,
     connector: 'feishu4dsh',
+    connectorId: config.connectorId,
+    ...(config.instanceLabel === undefined ? {} : { instanceLabel: config.instanceLabel }),
     ...(envFile === undefined ? {} : { envFile }),
     feishu: {
       appId: maskId(config.feishu.appId),

@@ -13,9 +13,18 @@ import {
   resolveSheIntegrationConfig,
   type SheIntegrationConfig,
 } from '../../integrations/she/config.js'
+import {
+  ConnectorEnvFileError,
+  resolveConnectorEnvironmentAt,
+  type ResolvedConnectorEnvironment,
+} from '../env-file.js'
 
 export interface DingTalkGatewayConfig {
   readonly connector: 'dingtalk4dsh'
+  /** Stable connector-instance id used by SHE routing and multi-App isolation. */
+  readonly connectorId: string
+  /** Human-facing instance label; never a secret. */
+  readonly instanceLabel?: string
   readonly dingtalk: {
     readonly clientId: string
     readonly clientSecret: string
@@ -30,9 +39,10 @@ export interface DingTalkGatewayConfig {
 }
 
 export class DingTalkConfigError extends Error {
-  readonly code = 'invalid_request'
-
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly code: 'invalid_request' | 'config_file_insecure' | 'config_invalid' = 'invalid_request',
+  ) {
     super(message)
     this.name = 'DingTalkConfigError'
   }
@@ -115,6 +125,8 @@ export function loadDingTalkGatewayConfig(
   const robotCode = valueOf(env, 'DINGTALK_ROBOT_CODE')
   return {
     connector: 'dingtalk4dsh',
+    connectorId: valueOf(env, 'DINGTALK_CONNECTOR_ID') ?? 'dingtalk4dsh',
+    ...(valueOf(env, 'DINGTALK_INSTANCE_LABEL') === undefined ? {} : { instanceLabel: valueOf(env, 'DINGTALK_INSTANCE_LABEL') as string }),
     dingtalk: {
       clientId,
       clientSecret,
@@ -126,5 +138,54 @@ export function loadDingTalkGatewayConfig(
     },
     she,
     cursorFile: cursorFileOf(env),
+  }
+}
+
+
+export type { ResolvedConnectorEnvironment }
+
+/** Resolve DINGTALK4DSH_ENV_FILE or an explicit CLI --env-file. */
+export async function resolveDingTalkConnectorEnvironment(
+  inputEnv: Record<string, string | undefined> = process.env,
+  envFile?: string,
+): Promise<ResolvedConnectorEnvironment> {
+  try {
+    return await resolveConnectorEnvironmentAt(inputEnv, envFile, 'DINGTALK4DSH_ENV_FILE')
+  } catch (error) {
+    if (error instanceof ConnectorEnvFileError) throw new DingTalkConfigError(error.message, error.code)
+    throw error
+  }
+}
+
+function maskId(value: string): string {
+  return value.length <= 6 ? '***' : `${value.slice(0, 3)}***${value.slice(-3)}`
+}
+
+/** Redacted --check-config summary; never includes secret values. */
+export function safeDingTalkConfigSummary(
+  config: DingTalkGatewayConfig,
+  envFile?: string,
+): Record<string, unknown> {
+  return {
+    schema: 1,
+    connector: 'dingtalk4dsh',
+    connectorId: config.connectorId,
+    ...(config.instanceLabel === undefined ? {} : { instanceLabel: config.instanceLabel }),
+    ...(envFile === undefined ? {} : { envFile }),
+    dingtalk: {
+      clientId: maskId(config.dingtalk.clientId),
+      clientSecretConfigured: config.dingtalk.clientSecret !== '',
+      robotCodeConfigured: config.dingtalk.robotCode !== undefined,
+      requireMention: config.dingtalk.requireMention,
+      senderAllowlistCount: config.dingtalk.senderAllowlist.length,
+      conversationAllowlistCount: config.dingtalk.conversationAllowlist.length,
+      healthPort: config.dingtalk.healthPort ?? null,
+    },
+    she: {
+      socketPath: config.she.socketPath,
+      tokenFile: config.she.tokenFile,
+      timeoutMs: config.she.timeoutMs,
+    },
+    cursorFile: config.cursorFile,
   }
 }

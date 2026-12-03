@@ -124,6 +124,8 @@ function fakeClient() {
 function config(): SheGatewayConfig {
   return {
     backend: 'she',
+    connectorId: 'feishu-test',
+    instanceLabel: 'Test Feishu bot',
     feishu: {
       appId: 'cli_test',
       appSecret: 'secret',
@@ -208,6 +210,11 @@ describe('standalone feishu4dsh → SHE gateway', () => {
       text: 'hello SHE',
       actor: { id: 'ou_user', kind: 'user' },
       conversation: { id: 'oc_chat:omt_thread', kind: 'thread', parentId: 'oc_chat' },
+      connectorId: 'feishu-test',
+      channel: 'feishu',
+      eventType: 'message',
+      capabilities: expect.arrayContaining(['text.inbound', 'text.outbound']),
+      extensions: { connector: { connectorId: 'feishu-test', channel: 'feishu' } },
     })
     await gateway.stop()
   })
@@ -262,7 +269,11 @@ describe('standalone feishu4dsh → SHE gateway', () => {
       version: 'test',
       process: { state: 'running' },
       transport: { connected: true, lastInboundAt: null },
-      she: { reachable: true, state: 'ready', protocolVersion: 'gateway.v1', serverVersion: '0.3.1' },
+      she: { reachable: true, connected: true, state: 'ready', protocolVersion: 'gateway.v1', serverVersion: '0.3.1' },
+      connectorId: 'feishu-test',
+      connectorInfo: { id: 'feishu-test', channel: 'feishu', version: 'test' },
+      platform: { connected: true, reconnecting: false },
+      reconnecting: false,
       backend: 'she',
       feishuConnected: true,
       sheState: 'ready',
