@@ -1,20 +1,26 @@
-# feishu4dsh · DeepSeek Harness 飞书 / Lark 通道插件
+# feishu4dsh · 飞书 / Lark 通道 gateway
 
-把飞书/Lark 聊天接入 DeepSeek Harness（dsh）的通道插件：消息、话题、工作区、会话、模型、卡片、文件与审批都在飞书侧完成，执行交给 dsh agent。
+面向 dsh / SHE 的飞书通道层：消息、话题、卡片、文件与审批都在飞书侧完成。
+同一个飞书机器人只绑定一个后端——dsh 或 SHE，二者不会同时运行。
 
-> **边界说明**：SHE agent control plane（任务队列、agent/sandbox/broker、`/she`）已迁移到独立项目 `2611she`。本插件只负责飞书 ↔ dsh 的通道连接，不再内置 SHE。
+> **边界说明**：SHE agent control plane（任务队列、agent/sandbox/broker）在独立项目
+> `2611she`，SHE 自己负责会话→agent 路由与命令语义。feishu4dsh 只做飞书通道。
 
-## 定位
+## 两种部署模式
 
 ```text
+dsh 模式（现有 dsh 插件）：
 飞书/Lark  ⇄  feishu4dsh  ⇄  dsh agent/session
+
+SHE 模式（standalone gateway）：
+飞书/Lark  ⇄  feishu4dsh-gateway  ⇄  gateway.v1  ⇄  SHE control plane ⇄ agents
 ```
 
-- 通道负责：WebSocket/Webhook、消息与媒体、卡片、文件、审批、ACL、工作区、会话选择；
-- dsh 负责：agent runtime、模型、工具、上下文与会话；
-- SHE 负责：独立 agent control plane，不在本插件内。
+- 两种模式共用同一套飞书 transport、卡片、文件与 ACL 代码；
+- 一个飞书 App / 机器人只能选择一种模式；
+- SHE 模式不需要 dsh，也没有 `/she` 前缀；普通消息直接进入 SHE。
 
-## 快速开始
+## dsh 模式快速开始
 
 ```sh
 # 专用 profile（推荐）：首次会自动以 dsh-base 初始化 profile，再挂载本插件
@@ -70,6 +76,30 @@ bash scripts/install-user-services.sh --enable
 | 文件 | 入站 `inbox/`；`send_file` 出站，群聊逐次审批 |
 | 服务信息 | `/info` 只读展示插件版本、传输、工作区与 service/journal 命令 |
 | i18n | `locale: auto` 自动跟随读者语言 |
+| SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；不需要 `/she` |
+
+## SHE 模式快速开始
+
+先启动 SHE control plane，然后配置环境变量并运行 standalone gateway：
+
+```sh
+export FEISHU_APP_ID=cli_xxx
+export FEISHU_APP_SECRET=xxx
+export SHE_CONTROL_SOCKET="${XDG_RUNTIME_DIR:-$HOME/.local/run}/she/control.sock"
+export SHE_TOKEN_FILE="$HOME/.config/she/token"   # 可选，存在时须 0600/0400
+
+feishu4dsh-gateway
+```
+
+- 普通文本 → SHE `GatewayMessageEvent`，直接进入 SHE；
+- 以 `/` 开头的输入 → 原文作为 `GatewayCommandInvocation` 透传，具体命令由 SHE 定义；
+- 不再使用 `/she` 作为入口；
+- 一个飞书 App 只能运行一个后端，不能同时启动 SHE 内置 gateway 与 feishu4dsh；
+- SHE 已提供 `/v1/messages`、conversation → topic/task 路由与 message 回执；
+  feishu4dsh 用 `taskId/topicId` 把后续 task/artifact 事件关联回原飞书会话；
+  剩余多 agent/`/agent`/`/new`、入站附件与真机验收，详见 [docs/CONFIG.md](docs/CONFIG.md)；
+- 本轮入站支持文本与斜杠命令；图片/文件入站仍需 SHE attachment upload 契约，
+  不会伪装为已支持。
 
 ## 安全边界（要点）
 

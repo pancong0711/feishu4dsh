@@ -1,6 +1,6 @@
 {
   "name": "feishu4dsh",
-  "description": "Feishu/Lark IM channel for DeepSeek Harness: chats drive dsh agents, replies stream as cards, approvals and questions return as interactive buttons",
+  "description": "Feishu/Lark channel gateway for DeepSeek Harness and the SHE control plane: chats drive dsh agents, or connect directly to SHE gateway.v1 with cards, approvals, files and thread anchoring",
   "version": "0.23.1",
   "type": "module",
   "keywords": [
@@ -12,6 +12,7 @@
     "lark",
     "larksuite",
     "channel",
+    "she",
     "chatbot",
     "im-bot",
     "cordis",
@@ -28,7 +29,9 @@
     "bootstrap:dev": "bash scripts/bootstrap-dev-env.sh",
     "services:install": "bash scripts/install-user-services.sh",
     "services:check": "bash scripts/install-user-services.sh --check",
-    "clean": "node -e \"const fs=require('node:fs');for(const p of ['lib','tsconfig.tsbuildinfo'])fs.rmSync(p,{recursive:true,force:true})\""
+    "clean": "node -e \"const fs=require('node:fs');for(const p of ['lib','tsconfig.tsbuildinfo'])fs.rmSync(p,{recursive:true,force:true})\"",
+    "gateway:start": "node lib/gateway/main.js",
+    "gateway:dingtalk:start": "node lib/platforms/dingtalk/main.js"
   },
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -41,7 +44,19 @@
       "types": "./lib/channel/index.d.ts",
       "default": "./lib/channel/index.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./integrations/she": {
+      "types": "./lib/integrations/she/index.d.ts",
+      "default": "./lib/integrations/she/index.js"
+    },
+    "./gateway": {
+      "types": "./lib/gateway/index.d.ts",
+      "default": "./lib/gateway/index.js"
+    },
+    "./dingtalk": {
+      "types": "./lib/platforms/dingtalk/index.d.ts",
+      "default": "./lib/platforms/dingtalk/index.js"
+    }
   },
   "files": [
     "lib",
@@ -63,7 +78,9 @@
   "dependencies": {
     "@deepseek-ai/cosmokit": "^1.8.2",
     "@deepseek-ai/schemastery": "^3.18.1",
-    "@larksuiteoapi/node-sdk": "^1.73.0"
+    "@larksuiteoapi/node-sdk": "^1.73.0",
+    "@she/client": "https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz",
+    "@she/protocol": "https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-protocol-0.1.1.tgz"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1"
@@ -78,5 +95,12 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
+  },
+  "bin": {
+    "feishu4dsh-gateway": "./lib/gateway/main.js",
+    "dingtalk4dsh-gateway": "./lib/platforms/dingtalk/main.js"
+  },
+  "optionalDependencies": {
+    "dingtalk-stream": "2.1.6-beta.1"
   }
 }

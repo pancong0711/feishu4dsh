@@ -4,6 +4,10 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@she/protocol': https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-protocol-0.1.1.tgz
+  '@she/client': https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz
+
 importers:
 
   .:
@@ -17,6 +21,12 @@ importers:
       '@larksuiteoapi/node-sdk':
         specifier: ^1.73.0
         version: 1.73.0(debug@4.4.3)
+      '@she/client':
+        specifier: https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz
+        version: https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz
+      '@she/protocol':
+        specifier: https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-protocol-0.1.1.tgz
+        version: https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-protocol-0.1.1.tgz
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: ^4.0.1
@@ -30,6 +40,10 @@ importers:
       vitest:
         specifier: ^4.1.0
         version: 4.1.10(@types/node@22.20.1)(vite@8.2.1(@types/node@22.20.1))
+    optionalDependencies:
+      dingtalk-stream:
+        specifier: 2.1.6-beta.1
+        version: 2.1.6-beta.1
 
 packages:
 
@@ -180,6 +194,14 @@ packages:
   '@rolldown/pluginutils@1.0.1':
     resolution: {integrity: sha512-2j9bGt5Jh8hj+vPtgzPtl72j0yRxHAyumoo6TNfAjsLB04UtpSvPbPcDcBMxz7n+9CYB0c1GxQFxYRg2jimqGw==}
 
+  '@she/client@https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz':
+    resolution: {integrity: sha512-zZsutJ8eb90JfNOE1hkpm5r+ESNkiHy6vNUaitbdQrZ/SSozbfGgRvXgTbpWr15sZWxPKximLPxIak4wO8OBfQ==, tarball: https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz}
+    version: 0.1.2
+
+  '@she/protocol@https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-protocol-0.1.1.tgz':
+    resolution: {integrity: sha512-54/jVCM8/qHg6SGeLGfNP9yXuYmAyPqlnyYXnvPWhmuL9feAA5xGh1Z0b7ljkOK5pniE56wZEO4FJcDjCerv5Q==, tarball: https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-protocol-0.1.1.tgz}
+    version: 0.1.1
+
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
@@ -273,6 +295,9 @@ packages:
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
+
+  dingtalk-stream@2.1.6-beta.1:
+    resolution: {integrity: sha512-uYcBnf0Z4rfHHyN1ae4YnAFA6hUW2DmGVb0OZ53r/A272kuHnZynylE5pEJIJHkNIer6R9PCqpnsfsk9IuvglQ==}
 
   dunder-proto@1.0.1:
     resolution: {integrity: sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==}
@@ -760,6 +785,12 @@ snapshots:
 
   '@rolldown/pluginutils@1.0.1': {}
 
+  '@she/client@https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz':
+    dependencies:
+      '@she/protocol': https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-protocol-0.1.1.tgz
+
+  '@she/protocol@https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-protocol-0.1.1.tgz': {}
+
   '@standard-schema/spec@1.1.0': {}
 
   '@types/chai@5.2.3':
@@ -861,6 +892,17 @@ snapshots:
   delayed-stream@1.0.0: {}
 
   detect-libc@2.1.2: {}
+
+  dingtalk-stream@2.1.6-beta.1:
+    dependencies:
+      axios: 1.19.0(debug@4.4.3)
+      debug: 4.4.3
+      ws: 8.21.3
+    transitivePeerDependencies:
+      - bufferutil
+      - supports-color
+      - utf-8-validate
+    optional: true
 
   dunder-proto@1.0.1:
     dependencies:

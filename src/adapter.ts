@@ -34,8 +34,23 @@ import {
   type SendResult,
   type StreamInput,
 } from '@larksuiteoapi/node-sdk'
-import type { ResolvedConfig } from './config.js'
 import type { Authorization } from './acl.js'
+
+/**
+ * The Feishu transport settings channel-core needs. Deliberately independent
+ * of dsh's ResolvedConfig so the same LarkChannel adapter can run in a dsh
+ * plugin or an independent SHE gateway process.
+ */
+export interface FeishuTransportConfig {
+  readonly appId: string
+  readonly appSecret: string
+  readonly domain: 'feishu' | 'lark'
+  readonly connectionMode: 'websocket' | 'webhook'
+  readonly verificationToken?: string
+  readonly encryptKey?: string
+  readonly webhookPort?: number
+  readonly requireMention?: boolean
+}
 
 /** The narrow port surface the bridge drives; fakes implement it in tests. */
 export interface ChannelPort {
@@ -84,7 +99,7 @@ export interface ChannelPort {
  *   never hard-codes the SDK's English default either.
  */
 export function channelOptions(
-  config: ResolvedConfig,
+  config: FeishuTransportConfig,
   authorization: Authorization,
   streamInitialText?: string,
 ): LarkChannelOptions {
@@ -92,7 +107,7 @@ export function channelOptions(
   // the app's visibility scope; this duplicates the deployment's wish on the
   // transport too, defense in depth — an allowlist the transport enforces
   // never depends on the bridge's own handler being reached.
-  const policy: PolicyConfig = { requireMention: config.requireMention }
+  const policy: PolicyConfig = { requireMention: config.requireMention ?? true }
   if (authorization.directSenders.size > 0) {
     policy.dmMode = 'allowlist'
     policy.dmAllowlist = [...authorization.directSenders]
@@ -126,8 +141,8 @@ export function channelOptions(
   }
   if (config.connectionMode === 'webhook') {
     options.webhook = {
-      ...config.verificationToken === '' ? {} : { verificationToken: config.verificationToken },
-      ...config.encryptKey === '' ? {} : { encryptKey: config.encryptKey },
+      ...(config.verificationToken === undefined || config.verificationToken === '') ? {} : { verificationToken: config.verificationToken },
+      ...(config.encryptKey === undefined || config.encryptKey === '') ? {} : { encryptKey: config.encryptKey },
     }
   }
   // R36: without this the SDK's markdown stream shows its built-in English
@@ -163,7 +178,7 @@ interface DispatcherOwner {
  */
 export function createWebhookEndpoint(
   channel: LarkChannel,
-  config: ResolvedConfig,
+  config: FeishuTransportConfig,
   report: (line: string) => void,
 ): WebhookEndpoint | undefined {
   const dispatcher = (channel as unknown as DispatcherOwner).dispatcher
@@ -188,10 +203,11 @@ export function createWebhookEndpoint(
         const instance = server
         if (instance === undefined) { reject(new Error('server vanished')); return }
         instance.once('error', reject)
-        instance.listen(config.webhookPort, () => { instance.removeListener('error', reject); resolve() })
+        instance.listen(config.webhookPort ?? 3081, () => { instance.removeListener('error', reject); resolve() })
       })
-      report(`feishu4dsh: webhook listening on :${config.webhookPort}/webhook/event`)
-      return config.webhookPort
+      const port = config.webhookPort ?? 3081
+      report(`feishu4dsh: webhook listening on :${port}/webhook/event`)
+      return port
     },
     async close(): Promise<void> {
       const instance = server
@@ -232,7 +248,7 @@ export interface FeishuPort extends ChannelPort {
  * @returns the port wiring the bridge consumes.
  */
 export function createFeishuPort(
-  config: ResolvedConfig,
+  config: FeishuTransportConfig,
   authorization: Authorization,
   report: (line: string) => void,
   streamInitialText?: string,

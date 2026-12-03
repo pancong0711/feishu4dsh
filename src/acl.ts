@@ -5,7 +5,12 @@
  * @module feishu4dsh/acl
  */
 
-import type { ResolvedConfig } from './config.js'
+/** The raw deployment ACL inputs; structurally satisfied by dsh ResolvedConfig. */
+export interface AuthorizationConfigInput {
+  readonly senderAllowlist: readonly string[]
+  readonly groupAllowlist: readonly string[]
+  readonly approvers: readonly string[]
+}
 
 /** Who this deployment answers; every set empty means "anyone in reach". */
 export interface Authorization {
@@ -22,7 +27,7 @@ export interface Authorization {
  * @param config - resolved plugin configuration.
  * @returns the authorization this deployment runs under.
  */
-export function resolveAuthorization(config: Pick<ResolvedConfig, 'senderAllowlist' | 'groupAllowlist' | 'approvers'>): Authorization {
+export function resolveAuthorization(config: AuthorizationConfigInput): Authorization {
   return {
     directSenders: new Set(config.senderAllowlist),
     groups: new Set(config.groupAllowlist),

@@ -11,12 +11,13 @@
 3. **评审与门禁**：主会话逐行评审 diff，并独立复核三道门禁——严格类型检查（`noUncheckedIndexedAccess`）、全量单测（vitest，离线不触网）、构建产物；
 4. **回归纪律**：修任何 bug 必须同时固化一条覆盖该 bug 的回归测试；通道行为用假端口（FakePort）离线验证。
 
-工程数据的一个切面：首版约 80 项测试，迭代至今 **375 项**，几乎每个版本都伴随新增强化与回归。
+工程数据的一个切面：首版约 80 项测试，迭代至今 **400+ 项**，几乎每个版本都伴随新增强化与回归。
 
 ## 二、版本里程碑
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
+| Unreleased | 2026-11-27 | **R72 唯一飞书 gateway + SHE 直连模式**：channel-core 抽取、standalone `feishu4dsh-gateway`、普通消息无需 `/she`、artifact/file 审批发送、SHE packages.1（protocol 0.1.1/client 0.1.2）；SHE `/v1/messages` 与 message→task/topic 回执关联已完成；多 agent 路由另列 |
 | 0.23.1 | 2026-11-25 | **SHE 移除后对账**：清理构建残留、发布快照清理 lib、安装器恢复 FragmentPath 核对、`/info` 回归去硬编码；核心飞书 ↔ dsh 文件未变，377/377 |
 | 0.23.0 | 2026-11-25 | **移除 SHE 业务**：`/she`、secretary、control-plane client、sandbox/broker 脚本与 `@she/*` 依赖迁出 feishu4dsh；只保留飞书 ↔ dsh 通道；`/info` 与安装器收敛；377/377 |
 | 0.22.0 | 2026-11-25 | **SHE 独立控制面薄接入（实验，默认关闭）**：`she` 配置、health/hello、/she 透传、RenderIntent/表单/按钮回调、NDJSON 事件泵与 cursor/snapshot 恢复、task 里程碑、默认关闭双轨开关；SHE 不可达不影响普通聊天；469/469 |
@@ -57,8 +58,8 @@
 | 0.21.1 | 2026-11-24 | **R70-a user service 安装/检查**：`install-user-services.sh --dry-run/--check/--enable/--uninstall` 管理独立的 dsh-feishu4dsh 与 sandbox-broker user service，先发现实际 unit 位置再按需写入、支持 `--only`/`--replace`、env 文件与 socket health 检查、`pnpm services:check`；新增只读 `/info` 服务帮助；非 root、同账户边界写入帮助与文档；434/434 |
 | 0.21.0 | 2026-11-24 | **R69 Sandbox Broker MVP**：Unix socket broker、固定 registry、sbx- 命名/自动编号、role/inbox/outbox、main actor、list/info/stats/start/stop/restart/destroy、消息路由；427/427 |
 | 0.20.2 | 2026-11-24 | **R66 dev-env bootstrap**：`bootstrap-dev-env.sh --check/--install-pnpm` 检测 Node/pnpm/npm/corepack/lib，非 root 安装 pnpm；新增 LAN artifact share 设计基线；422/422 |
-| 0.20.1 | 2026-11-24 | **R65-a onboarding/安装包文档逐行说明**：README 每条命令带用途注释；交互 CLI 增加选项 detail、确认说明；新增本轮测试清单（每命令带说明）；421/421 |
-| 0.20.0 | 2026-11-23 | **R65 终端 sandbox onboarding**：`pnpm sandbox:onboard` 交互式介绍/检测/生成 XDG onboarding kit；root bootstrap、target-user rootless init、create/verify/destroy 分脚本；显式 root 警告与当前用户误删风险；421/421 |
+| 0.20.1 | 2026-11-24 | **R65-a onboarding/安装包文档逐行说明**：README 每条命令带用途注释；交互 CLI 增加选项 detail、确认说明；新增本轮测试清单（每命令带说明）；422/422 |
+| 0.20.0 | 2026-11-23 | **R65 终端 sandbox onboarding**：`pnpm sandbox:onboard` 交互式介绍/检测/生成 XDG onboarding kit；root bootstrap、target-user rootless init、create/verify/destroy 分脚本；显式 root 警告与当前用户误删风险；422/422 |
 | 0.19.4 | 2026-11-23 | **R63-c 安装包操作指南**：文件送达后在同一线程补解压/预检/校验/创建/验证/销毁步骤；专用账户模式补 bootstrap；群聊审批拒绝时不发送；419/419 |
 | 0.19.3 | 2026-11-23 | **R63-b sandbox 包话题锚修复**：向导生成包后，完成文本/群聊审批卡/文件发送统一以最终确认卡 messageId 为 replyTo，回到原线程；增加 package delivery 日志；419/419 |
 | 0.19.2 | 2026-11-23 | **R63-a `/she sandbox` 逐步新卡片**：服务端日志确认 click 已到达且 handler 未抛错，但原卡片 patch 在客户端不可见；改为每步发送新卡并 retire 旧菜单，优先线程回复发送、失败回退普通发送；419/419 |
@@ -72,6 +73,7 @@
 
 ## 三、当前方向
 
+- **SHE standalone gateway**：feishu4dsh 作为唯一飞书 gateway，standalone 进程通过 gateway.v1 直连 SHE；SHE 负责普通消息→agent 路由（真机闭环待 SHE `/v1/messages` 与部署窗口）；
 - **后台任务工作流**：在飞书话题里派发后台子任务，汇报自动回到发起话题——"需求文档 → 后台执行 → 话题内验收"的闭环协作；
 - **回复投递可靠性**：线程锚定与输出流活性持续加固，保证长任务场景下回复不丢、不串、不迟滞；
 - **社区 dsh-std 互操作标准适配**（跟进中）：已完成兼容性调研；阶段试点因外部宿主启动问题曾撤下（见 CHANGELOG 0.4.3），待以真实 adapter 验证后恢复标准发布面；

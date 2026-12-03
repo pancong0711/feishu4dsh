@@ -8,7 +8,7 @@
 2. **调用 Agent**：转成目标 Agent 能理解的输入并驱动执行；
 3. **发送回复**：把 Agent 输出经由适配器接口送回 IM。
 
-本仓库把这条路线在 **DeepSeek Harness（dsh）** 上落地，产出一个完整的 dsh 插件代码库，实现同等效果：**dsh Agent 以飞书机器人的形态工作**。
+本仓库把这条路线在 **DeepSeek Harness（dsh）** 上落地，实现 **dsh Agent 以飞书机器人的形态工作**。同时，同一套飞书通道代码也可作为 standalone gateway 接入独立 SHE control plane；两种部署模式互斥：一个飞书 App 只绑定一个后端。
 
 与直接复制 Hermes Python 代码不同，dsh 是 TypeScript/Cordis 运行时，且飞书官方 Node SDK（`@larksuiteoapi/node-sdk` 1.73+）已内置与 Hermes 传输层同级的通道能力 `LarkChannel`。因此移植策略是：
 
@@ -44,12 +44,29 @@
 └─────────────────────────────────────────────────────────────┘
 ```
 
+## 2.1 两种运行模式
+
+```text
+dsh 模式：
+飞书 ⇄ src/adapter.ts / channel-core ⇄ src/bridge.ts ⇄ dsh host
+
+SHE 模式：
+飞书 ⇄ src/adapter.ts / channel-core ⇄ src/gateway/she-gateway.ts
+                                      ⇄ gateway.v1 ⇄ SHE control plane ⇄ agents
+```
+
+SHE 模式不加载 `src/bridge.ts`、`src/host.ts` 或 Cordis/dsh 宿主；普通消息
+直接作为 `GatewayMessageEvent` 转给 SHE，斜杠输入作为 opaque command 透传。
+SHE 负责 conversation → agent 路由与所有命令语义，feishu4dsh 不解析 `/she`。
+
 ## 3. 模块职责
 
 | 模块 | 职责 | 对应 Hermes 概念 |
 |---|---|---|
 | `src/adapter.ts` | 组装 `LarkChannel`、webhook 端点，暴露窄接口 `ChannelPort` | `gateway/platforms/feishu.py` 的传输职责 |
 | `src/channel/capabilities.ts` | 平台无关的 channel capability 声明、能力协商 helper 与文本降级；不 import Feishu SDK/dsh/control-plane | 通用 platform capability 契约 |
+| `src/channel/core.ts` | 可复用 Feishu channel-core：`FeishuTransportConfig` + ACL → `ChannelPort`/`Authorization`；dsh 插件与 SHE standalone gateway 共用 | 平台通道核心 |
+| `src/gateway/**` | standalone `feishu4dsh-gateway`：SHE 模式入口、普通消息直传、卡片交互、RenderIntent、artifact 文件审批与 health | 外置 control-plane gateway |
 | `src/channel/index.ts` | 飞书通道能力的稳定 facade：capability、入站/出站类型、ACL、卡片、文件安全原语；不暴露 dsh/control-plane 业务状态 | 通用 channel capability 层 |
 | `src/bridge.ts` | 对接层：消息↔会话↔Agent、回复渲染、审批、命令、媒体、工作区切换 | 移植指南中的「胶水代码层」 |
 | `src/sessions.ts` | 会话身份 **(scope × workspace × generation)** → 确定性 agentKey/sessionId；`/new` 代数递增 | Hermes 的会话隔离/话题隔离 |
@@ -65,6 +82,7 @@
 | `src/card-menu.ts` | 交互菜单纯逻辑：菜单注册表（每 scope×kind 一张活卡/TTL）、分页、四类选择卡构建（R32） | Hermes 交互卡片 |
 | `src/host.ts` | dsh 宿主服务的窄契约（唯一适配面） | —（dsh 特有） |
 | `src/runtime.ts` | Cordis `apply`：bootstrap、settings、端口装配、拆卸 | —（dsh 特有） |
+| `src/integrations/she/**` | SHE `gateway.v1` 适配库：config/client、消息/命令/交互映射、RenderIntent→飞书、artifact、事件 cursor/快照恢复；只依赖 `@she/protocol`/`@she/client`，不承载 SHE 业务状态 | 外置 control-plane channel adapter |
 
 ## 4. 能力映射：Hermes 飞书适配器 → 本插件
 
@@ -136,7 +154,7 @@ NormalizedMessage ──► scopeKey(sessionScope) ──┐
 | 差异 | 原因 |
 |---|---|
 | 传输层不复制 Python 代码，而用官方 Node SDK 的 `LarkChannel` | dsh 是 Node/TS 运行时；官方 SDK 已提供同级安全管线，复制反而引入维护债 |
-| 不做「扫码一键建应用」onboarding | 保持依赖面最小；手动建应用流程已文档化（FEISHU-SETUP.md） |
+| 不做「扫码一键建应用」onboarding | 保持依赖面最小；手动建应用流程已文档化（FEISHU-SETUP.md）；扫码属于后续 feishu4dsh/独立 onboarding 工作 |
 | 未实现文档评论回复、会议邀请自动加入 | 属于 Hermes 高级功能，列入后续版本目标 |
 | `output: 'stream'` 默认走 Markdown 流式，思考内容另用 `collapsible_panel` 折叠面板（R36，卡片承载） | 兼容旧客户端：`message_cot` 原生思考消息在路线图；卡片方案不依赖宿主新能力（reasoning 已随会话日志落账） |
 | 单机器人实例 | 多实例与 @ 交接（bot peers/hops）在路线图 |
@@ -164,11 +182,24 @@ NormalizedMessage ──► scopeKey(sessionScope) ──┐
 
 ## 10. 与独立 SHE 项目的边界
 
-SHE agent control plane（任务队列、agent/sandbox/broker、`/she`）已迁移到独立项目 `2611she`，不再属于 feishu4dsh：
+SHE agent control plane（任务队列、agent/sandbox/broker、会话→agent 路由）在独立项目
+`2611she`。feishu4dsh 是唯一飞书 gateway，提供两个互斥部署模式：
 
 ```text
-feishu4dsh = Feishu/Lark ⇄ dsh channel adapter
-2611she    = agent control plane
+dsh 模式：飞书 ⇄ feishu4dsh dsh-plugin ⇄ dsh
+SHE 模式：飞书 ⇄ feishu4dsh-gateway ⇄ gateway.v1 ⇄ SHE
 ```
 
-本仓库保留通用 `src/channel/` 能力面，但不内置 SHE 状态机、control-plane client、broker 或 sandbox 管理。两者如需组合，应通过独立项目/公开协议完成，不在本插件内耦合并行。
+两种模式共享 `src/adapter.ts` + `src/channel/core.ts` 的 transport/cards/files/ACL
+实现，但 SHE 模式不加载 `bridge.ts`/`host.ts`/dsh runtime。SHE 模式普通消息直接
+进入 SHE，由 SHE 决定会话→agent 路由和命令语义；feishu4dsh 不内置 SHE 状态机、
+broker、sandbox 管理或 agent 调度。
+
+### SHE connector 进程边界（2026-12-02）
+
+`feishu4dsh-gateway` 是前台 headless connector：SHE companion 负责 spawn、重启、
+停止、日志归属和升级编排，connector 不自行 daemonize/服务化。飞书 App Secret
+只由 connector 读取，companion 最多保存 env 文件路径。loopback 状态端点固定为
+`/health`（liveness）、`/status`（完整状态，业务就绪看 `ok`）和 `/ready`
+（readiness）；SHE 不得仅凭 `/health` 的 HTTP 200 判断已连接。状态契约由
+`src/platforms/connector-status.ts` 提供，飞书与钉钉 connector 共用。

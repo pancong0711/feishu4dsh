@@ -26,3 +26,33 @@ publish/
 
 # 运行时审计痕迹（含会话 id / 真实路径，永不入库）
 .tmp-audit.jsonl
+
+# 图片、截图、文档/演示二进制：不纳入代码仓库
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.bmp
+*.ico
+*.svg
+*.pdf
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+*.mp4
+*.mov
+*.webm
+
+# 临时/备份/工具产物
+.tmp/
+.tmp-*
+*.bak
+*.orig
+*.rej
+.pnpm-store/
+.npm/
+.worktrees/
+*.bundle

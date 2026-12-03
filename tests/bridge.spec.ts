@@ -6256,7 +6256,7 @@ describe('bridge: R50 host-contract adaptation and R51 ask_user', () => {
 })
 
 
-describe('SHE removal boundary (v0.23.0)', () => {
+describe('SHE removal boundary (v0.23.1)', () => {
   it('does not advertise or execute /she', async () => {
     const { port } = makeEnv()
     await textMessage(port, '/help')

@@ -4,6 +4,7 @@ import {
   approvalCard,
   card,
   createChannelCapabilitySet,
+  createFeishuChannelCore,
   feishuChannelCapabilitySet,
   hasChannelCapability,
   mayApprove,
@@ -14,6 +15,7 @@ describe('feishu channel facade', () => {
     expect(CHANNEL_CAPABILITIES_V1).toHaveLength(13)
     expect(feishuChannelCapabilitySet().platform).toBe('feishu')
     expect(hasChannelCapability(feishuChannelCapabilitySet(), 'file.outbound')).toBe(true)
+    expect(createFeishuChannelCore).toBeTypeOf('function')
     expect(createChannelCapabilitySet({ platform: 'demo', capabilities: ['text.inbound'] }).capabilities)
       .toEqual(['text.inbound'])
     expect(card({ title: 'demo', template: 'blue' }, [])).toMatchObject({

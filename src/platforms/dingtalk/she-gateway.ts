@@ -1,0 +1,203 @@
+/**
+ * Standalone DingTalk ↔ SHE connector.
+ *
+ * One process owns one DingTalk robot connection and one SHE event stream.
+ * DingTalk transport and RenderIntent rendering are channel concerns; SHE
+ * continues to own conversation routing, commands, tasks and agent sessions.
+ * @module feishu4dsh/platforms/dingtalk/she-gateway
+ */
+
+import type { SheRuntimeClient, SheRuntimeStartResult } from '../../integrations/she/runtime.js'
+import { statusErrorOf, type ConnectorProcessState, type ConnectorStatusError, type ConnectorStatusV1 } from '../connector-status.js'
+import type { DingTalkRenderPort } from './types.js'
+import { SheIntegrationRuntime } from '../../integrations/she/runtime.js'
+import { createSheClient } from '../../integrations/she/client.js'
+import type { SheEventCursorStore } from '../../integrations/she/events.js'
+import { DingTalkChannelAdapter } from './adapter.js'
+import type { DingTalkInboundMessage, DingTalkTransport } from './types.js'
+import type { DingTalkGatewayConfig } from './config.js'
+
+export interface DingTalkGatewayHealth extends ConnectorStatusV1 {
+  readonly connector: 'dingtalk4dsh'
+  readonly channel: 'dingtalk'
+  readonly displayName: 'DingTalk'
+}
+
+export interface DingTalkGatewayOptions {
+  readonly config: DingTalkGatewayConfig
+  readonly version: string
+  readonly report: (line: string) => void
+  readonly transport?: DingTalkTransport
+  readonly createClient?: (config: DingTalkGatewayConfig['she']) => Promise<SheRuntimeClient>
+  readonly cursorStore?: SheEventCursorStore
+}
+
+function isAllowed(
+  message: DingTalkInboundMessage,
+  senderAllowlist: readonly string[],
+  conversationAllowlist: readonly string[],
+): boolean {
+  if (senderAllowlist.length > 0 && !senderAllowlist.includes(message.senderId)) return false
+  if (conversationAllowlist.length > 0 && !conversationAllowlist.includes(message.conversationId)) return false
+  return true
+}
+
+function maskAccountId(value: string): string {
+  if (value.length <= 6) return '***'
+  return `${value.slice(0, 3)}***${value.slice(-3)}`
+}
+
+/** Channel runtime composition shared by the CLI and tests. */
+export class DingTalkSheGateway {
+  private readonly adapter: DingTalkChannelAdapter
+  private readonly runtime: SheIntegrationRuntime
+  private readonly transport: DingTalkTransport
+  private started = false
+  private startedAt: number | undefined
+  private lastOutboundAt: number | null = null
+  private lastTransportError: ConnectorStatusError | null = null
+
+  constructor(private readonly options: DingTalkGatewayOptions) {
+    if (options.transport === undefined) {
+      throw new Error('DingTalkSheGateway requires an explicit transport')
+    }
+    this.transport = options.transport
+    const trackedPort: DingTalkRenderPort = {
+      sendText: async (target, text, markdown) => {
+        try {
+          const result = await this.transport.sendText(target, text, markdown)
+          this.lastOutboundAt = Date.now()
+          return result
+        } catch (error) {
+          this.lastTransportError = statusErrorOf(error, 'dingtalk_send_failed', '检查 sessionWebhook 是否过期以及机器人权限')
+          throw error
+        }
+      },
+    }
+    this.adapter = new DingTalkChannelAdapter({
+      version: options.version,
+      port: trackedPort,
+    })
+    const createClient = options.createClient ?? (config => createSheClient(config))
+    this.runtime = new SheIntegrationRuntime({
+      config: options.config.she,
+      adapter: this.adapter,
+      createClient: async config => await createClient(config),
+      requiredCapabilities: ['text.inbound', 'text.outbound'],
+      ...(options.cursorStore === undefined ? {} : { cursorStore: options.cursorStore }),
+      onError: error => options.report(
+        `dingtalk4dsh: SHE error: ${error instanceof Error ? error.message : String(error)}`,
+      ),
+    })
+  }
+
+  get state(): string {
+    return this.runtime.state
+  }
+
+  status(): DingTalkGatewayHealth {
+    const probe = this.runtime.probe
+    const transport = this.transport.status()
+    const processState: ConnectorProcessState = this.started ? 'running' : 'stopped'
+    const transportError = transport.lastError === null
+      ? this.lastTransportError
+      : statusErrorOf(new Error(transport.lastError), 'dingtalk_transport_error', '检查钉钉应用状态与 Stream 长连接')
+    const sheError = this.runtime.lastError === undefined
+      ? null
+      : statusErrorOf(this.runtime.lastError, 'she_runtime_error', '检查 SHE socket、token 与 gateway.v1 兼容性')
+    return {
+      schema: 1,
+      ok: this.started && transport.connected && this.runtime.state === 'ready' && sheError === null,
+      checkedAt: Date.now(),
+      connector: 'dingtalk4dsh',
+      channel: 'dingtalk',
+      displayName: 'DingTalk',
+      version: this.options.version,
+      process: {
+        state: processState,
+        pid: process.pid,
+        ...(this.startedAt === undefined ? {} : { startedAt: this.startedAt }),
+        lastExitCode: null,
+      },
+      transport: {
+        connected: transport.connected,
+        reconnecting: transport.reconnecting,
+        accountLabel: maskAccountId(this.options.config.dingtalk.clientId),
+        lastInboundAt: transport.lastInboundAt,
+        lastOutboundAt: this.lastOutboundAt,
+        lastError: transportError,
+      },
+      she: {
+        reachable: probe !== undefined,
+        state: this.runtime.state,
+        ...(probe === undefined ? {} : { protocolVersion: probe.welcome.protocolVersion }),
+        ...(probe === undefined ? {} : { serverVersion: probe.welcome.serverVersion }),
+        capabilities: probe?.welcome.capabilities.values ?? [],
+        lastTransitionAt: this.runtime.lastTransitionAt,
+        lastError: sheError,
+      },
+      capabilities: this.adapter.descriptor.capabilities.values,
+    }
+  }
+
+  /** Backward-compatible alias used by the original health endpoint. */
+  health(): DingTalkGatewayHealth {
+    return this.status()
+  }
+
+  /**
+   * Connect SHE first, then start the DingTalk transport. Starting transport
+   * first would accept messages that cannot yet be delivered to SHE.
+   */
+  async start(): Promise<SheRuntimeStartResult> {
+    if (this.started) throw new Error('DingTalk SHE gateway is already started')
+    const result = await this.runtime.start()
+    if (!result.ok) return result
+    try {
+      await this.transport.start(message => {
+        void this.handleInbound(message).catch(error => {
+          this.options.report(
+            `dingtalk4dsh: inbound message failed: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        })
+      })
+      this.started = true
+      this.startedAt = Date.now()
+      this.options.report(
+        `dingtalk4dsh: ready (SHE ${result.probe.welcome.serverVersion})`,
+      )
+      return result
+    } catch (error) {
+      await this.runtime.stop().catch(() => undefined)
+      throw error
+    }
+  }
+
+  private async handleInbound(message: DingTalkInboundMessage): Promise<void> {
+    if (!isAllowed(
+      message,
+      this.options.config.dingtalk.senderAllowlist,
+      this.options.config.dingtalk.conversationAllowlist,
+    )) {
+      this.options.report(
+        `dingtalk4dsh: message rejected by ACL (conversation=${message.conversationId} sender=${message.senderId})`,
+      )
+      return
+    }
+    if (
+      message.conversationType === 'group'
+      && this.options.config.dingtalk.requireMention
+      && !message.mentionedBot
+    ) {
+      return
+    }
+    await this.adapter.dispatchInbound(message)
+  }
+
+  async stop(): Promise<void> {
+    this.started = false
+    this.startedAt = undefined
+    await this.transport.stop().catch(() => undefined)
+    await this.runtime.stop().catch(() => undefined)
+  }
+}

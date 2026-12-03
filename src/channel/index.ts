@@ -24,6 +24,11 @@ export type {
   ChannelCapabilitySet,
 } from './capabilities.js'
 
+export { createFeishuChannelCore } from './core.js'
+export type { FeishuChannelCore, FeishuChannelCoreConfig } from './core.js'
+export { channelOptions, createFeishuPort, createWebhookEndpoint } from '../adapter.js'
+export type { FeishuPort, FeishuTransportConfig } from '../adapter.js'
+
 export type {
   CardActionEvent,
   ChannelPort,
@@ -40,7 +45,7 @@ export {
   mayApprove,
   resolveAuthorization,
 } from '../acl.js'
-export type { Authorization } from '../acl.js'
+export type { Authorization, AuthorizationConfigInput } from '../acl.js'
 export {
   actionRow,
   approvalCard,

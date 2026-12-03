@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased (2026-11-27)
+
+**R72：feishu4dsh 唯一飞书 gateway + SHE standalone 直连模式**
+
+- 新增 standalone `feishu4dsh-gateway`：一个飞书 App 只绑定一个后端，SHE 模式下
+  普通消息直接进入 SHE，不再要求 `/she` 前缀；斜杠输入原文透传为通用 command。
+- 新增 `src/gateway/**`：SHE gateway 生命周期、普通消息/命令/卡片交互映射、
+  RenderIntent 渲染、SHE 事件流、artifact 文件发送、群聊审批与 loopback health。
+- 抽取可复用 `channel-core` 边界：`FeishuTransportConfig` 从 dsh `ResolvedConfig`
+  解耦，`src/channel/core.ts` + `src/channel/index.ts` 可脱离 dsh 使用。
+- 依赖收口到 SHE `v0.1.1-packages.1`：`@she/protocol` 0.1.1、`@she/client` 0.1.2；
+  接入 `artifacts()` / `downloadArtifact()` 与原生 `client.message()`；`file` intent
+  与 `artifact.created` 可发送真实文件，群聊仍走 feishu4dsh 审批卡和大小限制。
+- 清理 dsh 插件里的 `/she` 产品入口、SHE 配置命名空间与 bridge 卡片回调分流；
+  dsh 模式回归不变，普通用户不再看到 SHE 命令。
+- 新增 direct-message 客户端兼容层 `POST /v1/messages`；SHE 侧已实现端点并返回
+  `taskId/topicId`，feishu4dsh 将其关联回原 RenderTarget，普通消息后续 task/
+  artifact 可回到原飞书会话。
+- 删除 `SheGatewayMessageResult` 本地镜像与手写 `/v1/messages` 层，统一使用
+  `@she/protocol@0.1.1` 的 `GatewayMessageResult` 与原生 `client.message()`；
+  runtime 仍对回执做轻量校验，畸形/旧回执不伪造 accepted 或错误关联。
+- 验证：`pnpm typecheck` ✓，Vitest **28 files / 427 tests** ✓，`pnpm build` ✓。
+
 ## 0.23.1 (2026-11-25)
 
 **SHE 移除后功能对账与发布加固**
@@ -91,7 +114,7 @@
 - 终端 onboarding 生成的 `README.md` 新增“终端交互时你会看到什么”和“命令逐行说明”；每条命令前都有注释。
 - 交互 CLI 增加每个目标/Agent 选项的 detail 说明、工具包说明、生成前摘要与“只生成不执行”提醒。
 - 新增本轮真机测试清单文档，所有测试命令均有注释/说明。
-- 全量测试 421/421。
+- 全量测试 422/422。
 
 ## 0.20.0 (2026-11-23)
 
@@ -104,7 +127,7 @@
 - 增加 `scripts/sandbox-rootless-init.sh`，rootless Docker 初始化与 hello-world 自检独立于 root bootstrap。
 - `sandbox-bootstrap-host.sh` 新增 `--no-rootless-init`，用于 onboarding 的 root/rootless 两段式执行。
 - 当前用户模式明确警告：用户仍可删除自己的 sandbox 数据；生产推荐专用 rootless 账户；固定 XDG 路径不放项目仓库。
-- 全量测试 421/421。
+- 全量测试 422/422。
 
 ## 0.19.4 (2026-11-23)
 

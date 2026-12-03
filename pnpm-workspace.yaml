@@ -3,3 +3,9 @@
 allowBuilds:
   protobufjs: true
 
+# SHE gateway.v1 包的临时发布形态：GitHub Release tarball（SHE packages.1）。
+# npm registry 正式发布后改为 semver，并删除 override。
+blockExoticSubdeps: false
+overrides:
+  '@she/protocol': https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-protocol-0.1.1.tgz
+  '@she/client': https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz
