@@ -41,8 +41,13 @@ export type { DingTalkDshPortOptions } from './dsh-port.js'
 export { DingTalkSheGateway } from './she-gateway.js'
 export type { DingTalkGatewayHealth, DingTalkGatewayOptions } from './she-gateway.js'
 export type { ConnectorProcessState, ConnectorStatusError, ConnectorStatusV1 } from '../connector-status.js'
-export { DingTalkStreamTransport, normalizeDingTalkRobotMessage } from './stream-transport.js'
-export type { DingTalkStreamTransportOptions } from './stream-transport.js'
+export {
+  DingTalkReplyError,
+  DingTalkStreamTransport,
+  describeDingTalkNetworkError,
+  normalizeDingTalkRobotMessage,
+} from './stream-transport.js'
+export type { DingTalkStreamTransportOptions, DingTalkWebhookResponse } from './stream-transport.js'
 export type {
   DingTalkConversationType,
   DingTalkInboundMessage,

@@ -14,6 +14,7 @@ import { SheIntegrationRuntime } from '../../integrations/she/runtime.js'
 import { createSheClient } from '../../integrations/she/client.js'
 import type { SheEventCursorStore } from '../../integrations/she/events.js'
 import { DingTalkChannelAdapter } from './adapter.js'
+import { DingTalkReplyError } from './stream-transport.js'
 import type { DingTalkInboundMessage, DingTalkTransport } from './types.js'
 import type { DingTalkGatewayConfig } from './config.js'
 import type { TaskFoldStore } from '../../integrations/she/task-fold.js'
@@ -73,8 +74,14 @@ export class DingTalkSheGateway {
           this.lastOutboundAt = Date.now()
           return result
         } catch (error) {
-          this.lastTransportError = statusErrorOf(error, 'dingtalk_send_failed', '检查 sessionWebhook 是否过期以及机器人权限')
-          throw error
+          const replyError = error instanceof DingTalkReplyError
+            ? error
+            : new DingTalkReplyError(
+                `DingTalk reply delivery failed: ${error instanceof Error ? error.message : String(error)}`,
+                { cause: error },
+              )
+          this.lastTransportError = statusErrorOf(replyError, 'dingtalk_send_failed', '检查 sessionWebhook 是否过期以及机器人权限')
+          throw replyError
         }
       },
     }
@@ -95,9 +102,9 @@ export class DingTalkSheGateway {
       ...(options.config.progressThrottleMs === undefined ? {} : { taskFoldThrottleMs: options.config.progressThrottleMs }),
       ...(options.cursorStore === undefined ? {} : { cursorStore: options.cursorStore }),
       ...(options.taskFoldStore === undefined ? {} : { taskFoldStore: options.taskFoldStore }),
-      onError: error => options.report(
-        `dingtalk4dsh: SHE error: ${error instanceof Error ? error.message : String(error)}`,
-      ),
+      onError: error => options.report(error instanceof DingTalkReplyError
+        ? `dingtalk4dsh: ${error.message}`
+        : `dingtalk4dsh: SHE error: ${error instanceof Error ? error.message : String(error)}`),
     })
   }
 

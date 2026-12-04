@@ -13,6 +13,9 @@
  * @module feishu4dsh/platforms/dingtalk/stream-transport
  */
 
+import { spawn } from 'node:child_process'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { createRequire } from 'node:module'
 import type {
   DingTalkInboundMessage,
@@ -48,6 +51,54 @@ interface DingTalkSdkModule {
   readonly TOPIC_ROBOT: string
 }
 
+/** One HTTP response from the DingTalk sessionWebhook endpoint. */
+export interface DingTalkWebhookResponse {
+  readonly status: number
+  readonly text: string
+}
+
+/** A reply-delivery failure, not a SHE backend failure. */
+export class DingTalkReplyError extends Error {
+  readonly code = 'dingtalk_reply_failed'
+
+  constructor(message: string, options: { readonly cause?: unknown } = {}) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause })
+    this.name = 'DingTalkReplyError'
+  }
+}
+
+/** Flatten native fetch/undici error causes so logs are actionable. */
+export function describeDingTalkNetworkError(error: unknown): string {
+  const pieces: string[] = []
+  const seen = new Set<unknown>()
+  const add = (value: unknown, depth: number): void => {
+    if (value === undefined || value === null || depth > 4) return
+    if (typeof value === 'string') {
+      if (value.trim() !== '') pieces.push(value.trim())
+      return
+    }
+    if (typeof value !== 'object') {
+      pieces.push(String(value))
+      return
+    }
+    if (seen.has(value)) return
+    seen.add(value)
+    const record = value as Record<string, unknown>
+    if (value instanceof Error && value.message !== '') pieces.push(value.message)
+    else if (typeof record.message === 'string' && record.message !== '') pieces.push(record.message)
+    for (const key of ['code', 'errno', 'syscall', 'hostname', 'address', 'port'] as const) {
+      const field = record[key]
+      if (field !== undefined && field !== null && field !== '') pieces.push(`${key}=${String(field)}`)
+    }
+    add(record.cause, depth + 1)
+    if (Array.isArray(record.errors)) {
+      for (const nested of record.errors) add(nested, depth + 1)
+    }
+  }
+  add(error, 0)
+  return [...new Set(pieces)].join('; ') || 'unknown network error'
+}
+
 export interface DingTalkStreamTransportOptions {
   readonly clientId: string
   readonly clientSecret: string
@@ -55,6 +106,137 @@ export interface DingTalkStreamTransportOptions {
   /** Injection seams for tests; production lazy-loads the official SDK. */
   readonly loadSdk?: () => DingTalkSdkModule
   readonly fetch?: typeof fetch
+  /** Test seam for the webhook POST path. Production uses Node HTTPS + curl fallback. */
+  readonly postJson?: (url: string, body: string, timeoutMs: number) => Promise<DingTalkWebhookResponse>
+}
+
+function postJsonWithFetch(fetcher: typeof fetch, url: string, body: string, timeoutMs: number): Promise<DingTalkWebhookResponse> {
+  return fetcher(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
+    signal: AbortSignal.timeout(timeoutMs),
+  }).then(async response => ({ status: response.status, text: await response.text() }))
+}
+
+function postJsonWithNode(url: string, body: string, timeoutMs: number): Promise<DingTalkWebhookResponse> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    let parsed: URL
+    try { parsed = new URL(url) } catch (error) { rejectPromise(error); return }
+    const request = parsed.protocol === 'https:' ? httpsRequest : httpRequest
+    const req = request(parsed, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': String(Buffer.byteLength(body)),
+      },
+      timeout: timeoutMs,
+    }, response => {
+      response.setEncoding('utf8')
+      let text = ''
+      response.on('data', chunk => { text += String(chunk) })
+      response.on('end', () => resolvePromise({ status: response.statusCode ?? 0, text }))
+      response.on('error', rejectPromise)
+    })
+    req.on('timeout', () => req.destroy(new Error(`request timed out after ${String(timeoutMs)}ms`)))
+    req.on('error', rejectPromise)
+    req.end(body)
+  })
+}
+
+function curlConfigLiteral(value: string): string {
+  const slash = String.fromCharCode(92)
+  const quote = String.fromCharCode(34)
+  const carriageReturn = String.fromCharCode(13)
+  const lineFeed = String.fromCharCode(10)
+  const tab = String.fromCharCode(9)
+  let escaped = ''
+  for (const character of value) {
+    if (character === slash) escaped += slash + slash
+    else if (character === quote) escaped += slash + quote
+    else if (character === carriageReturn) escaped += slash + 'r'
+    else if (character === lineFeed) escaped += slash + 'n'
+    else if (character === tab) escaped += slash + 't'
+    else escaped += character
+  }
+  return quote + escaped + quote
+}
+
+/**
+ * Curl fallback for hosts where Node's fetch/undici transport fails while curl
+ * works. The webhook URL and body are passed through stdin as a curl config so
+ * the ephemeral access token never appears in the process argv.
+ */
+function postJsonWithCurl(url: string, body: string, timeoutMs: number): Promise<DingTalkWebhookResponse> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const slash = String.fromCharCode(92)
+    const lineFeed = String.fromCharCode(10)
+    const seconds = Math.max(1, Math.ceil(timeoutMs / 1_000))
+    const config = [
+      'silent',
+      'show-error',
+      `max-time = ${String(seconds)}`,
+      'connect-timeout = 5',
+      `url = ${curlConfigLiteral(url)}`,
+      'header = "content-type: application/json"',
+      `data-binary = ${curlConfigLiteral(body)}`,
+      `write-out = "${slash}n%{http_code}"`,
+    ].join(lineFeed) + lineFeed
+    const child = spawn('curl', ['--config', '-'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      shell: false,
+    })
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL') } catch { /* already exited */ }
+    }, timeoutMs + 5_000)
+    timer.unref?.()
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', chunk => { stdout += String(chunk) })
+    child.stderr.on('data', chunk => { stderr += String(chunk) })
+    child.once('error', error => {
+      clearTimeout(timer)
+      rejectPromise(error)
+    })
+    child.once('close', code => {
+      clearTimeout(timer)
+      if (code !== 0) {
+        const detail = stderr.trim() === '' ? '' : `: ${stderr.trim().slice(0, 500)}`
+        rejectPromise(new Error(`curl exited with code ${String(code)}${detail}`))
+        return
+      }
+      const newline = stdout.lastIndexOf(lineFeed)
+      const status = newline < 0 ? Number.NaN : Number(stdout.slice(newline + 1).trim())
+      if (!Number.isInteger(status) || status < 100 || status > 599) {
+        rejectPromise(new Error('curl returned no valid HTTP status'))
+        return
+      }
+      resolvePromise({ status, text: newline < 0 ? '' : stdout.slice(0, newline) })
+    })
+    child.stdin.once('error', error => {
+      clearTimeout(timer)
+      rejectPromise(error)
+    })
+    child.stdin.end(config)
+  })
+}
+
+async function postJsonProduction(url: string, body: string, timeoutMs: number): Promise<DingTalkWebhookResponse> {
+  try {
+    return await postJsonWithNode(url, body, timeoutMs)
+  } catch (nodeError) {
+    try {
+      return await postJsonWithCurl(url, body, timeoutMs)
+    } catch (curlError) {
+      throw new DingTalkReplyError(
+        `DingTalk reply transport failed: node=${describeDingTalkNetworkError(nodeError)}; curl=${describeDingTalkNetworkError(curlError)}`,
+        { cause: nodeError },
+      )
+    }
+  }
 }
 
 function recordOf(value: unknown): Record<string, unknown> | undefined {
@@ -222,23 +404,28 @@ export class DingTalkStreamTransport implements DingTalkTransport {
     const body = markdown
       ? { msgtype: 'markdown', markdown: { title: 'Agent', text } }
       : { msgtype: 'text', text: { content: text } }
-    let response: Response
+    const payloadText = JSON.stringify(body)
+    let response: DingTalkWebhookResponse
     try {
-      response = await this.fetcher(webhook, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(15_000),
-      })
+      if (this.options.postJson !== undefined) {
+        response = await this.options.postJson(webhook, payloadText, 15_000)
+      } else if (this.options.fetch !== undefined) {
+        response = await postJsonWithFetch(this.options.fetch, webhook, payloadText, 15_000)
+      } else {
+        response = await postJsonProduction(webhook, payloadText, 15_000)
+      }
     } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error)
-      throw error
+      this.lastError = error instanceof DingTalkReplyError
+        ? error.message
+        : `DingTalk reply transport failed: ${describeDingTalkNetworkError(error)}`
+      this.options.report?.(`dingtalk4dsh: ${this.lastError}`)
+      throw error instanceof DingTalkReplyError ? error : new DingTalkReplyError(this.lastError, { cause: error })
     }
-    const raw = await response.text().catch(() => '')
+    const raw = response.text
     let payload: Record<string, unknown> | undefined
     try { payload = raw === '' ? undefined : recordOf(JSON.parse(raw)) } catch { payload = undefined }
     const errcode = payload?.errcode
-    if (!response.ok || (typeof errcode === 'number' && errcode !== 0)) {
+    if (response.status < 200 || response.status >= 300 || (typeof errcode === 'number' && errcode !== 0)) {
       const message = typeof payload?.errmsg === 'string' ? payload.errmsg : `HTTP ${String(response.status)}`
       this.lastError = `DingTalk reply failed: ${message}`
       throw new Error(this.lastError)

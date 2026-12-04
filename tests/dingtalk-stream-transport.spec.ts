@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  DingTalkReplyError,
   DingTalkStreamTransport,
+  describeDingTalkNetworkError,
   normalizeDingTalkRobotMessage,
 } from '../src/platforms/dingtalk/index.js'
 
@@ -92,6 +94,56 @@ describe('DingTalk Stream transport', () => {
     expect(transport.status().connected).toBe(true)
     await transport.stop()
     expect(transport.status().connected).toBe(false)
+  })
+
+  it('flattens native fetch causes into actionable network diagnostics', () => {
+    const cause = Object.assign(new Error('getaddrinfo ENOTFOUND oapi.dingtalk.com'), {
+      code: 'ENOTFOUND',
+      syscall: 'getaddrinfo',
+      hostname: 'oapi.dingtalk.com',
+    })
+    const detail = describeDingTalkNetworkError(new TypeError('fetch failed', { cause }))
+    expect(detail).toContain('fetch failed')
+    expect(detail).toContain('code=ENOTFOUND')
+    expect(detail).toContain('syscall=getaddrinfo')
+    expect(detail).toContain('hostname=oapi.dingtalk.com')
+  })
+
+  it('labels webhook transport failures as reply failures, not SHE backend errors', async () => {
+    const reports: string[] = []
+    const cause = Object.assign(new Error('connect ECONNREFUSED'), {
+      code: 'ECONNREFUSED',
+      syscall: 'connect',
+      address: '203.0.113.1',
+      port: 443,
+    })
+    const fetcher = vi.fn(async () => {
+      throw new TypeError('fetch failed', { cause })
+    }) as unknown as typeof fetch
+    const transport = new DingTalkStreamTransport({
+      clientId: 'id',
+      clientSecret: 'secret',
+      loadSdk: sdkModule,
+      fetch: fetcher,
+      report: line => reports.push(line),
+    })
+    await transport.start(() => undefined)
+    FakeSdkClient.last?.emit({
+      msgtype: 'text',
+      msgId: 'msg-1',
+      conversationId: 'cid-1',
+      conversationType: '2',
+      senderStaffId: 'staff-1',
+      text: { content: 'hello' },
+      sessionWebhook: 'https://oapi.dingtalk.com/robot/send?access_token=x',
+    })
+    await expect(transport.sendText({ conversationId: 'cid-1', replyToMessageId: 'msg-1' }, 'done', true))
+      .rejects.toBeInstanceOf(DingTalkReplyError)
+    const reportText = reports.join(String.fromCharCode(10))
+    expect(reportText).toContain('DingTalk reply transport failed')
+    expect(reportText).toContain('code=ECONNREFUSED')
+    expect(transport.status().lastError).toContain('code=ECONNREFUSED')
+    await transport.stop()
   })
 
   it('sends markdown through the session webhook of the original message', async () => {

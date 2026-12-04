@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.26.2 (2026-12-04)
+
+**DingTalk 回复网络错误诊断与投递加固**
+
+- 钉钉 `sessionWebhook` 回复不再把 Node fetch 的裸 `fetch failed` 误报成 `SHE error`；
+  回复失败现在标记为 `DingTalk reply transport failed`，并展开底层 `code/syscall/hostname/address/port`
+  与嵌套 `cause`，便于区分 DNS、TLS、连接拒绝、代理和平台 HTTP 错误。
+- 生产回复 POST 改为 Node `https.request`，不再依赖 undici/global fetch；Node HTTPS
+  失败时自动回退系统 `curl`。curl 配置通过 stdin 传入，sessionWebhook 与正文不进入
+  进程 argv，避免临时 access token 出现在进程列表。
+- 钉钉平台 HTTP 返回错误仍单独显示 `DingTalk reply failed: <errmsg>`；只有网络传输
+  失败才使用新的传输错误路径。
+- 回归测试覆盖嵌套 fetch cause 展开、DingTalkReplyError 分类和错误标签；上游测试
+  48 files / 502 tests 通过。
+
 ## 0.26.1 (2026-12-04)
 
 **SHE client 0.1.3 升级**
