@@ -5,8 +5,8 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@she/protocol': file:./vendor/she-protocol-0.1.2.tgz
-  '@she/client': https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz
+  '@she/protocol': https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-protocol-0.1.2.tgz
+  '@she/client': https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-client-0.1.3.tgz
 
 importers:
 
@@ -36,11 +36,11 @@ importers:
         version: 4.1.10(@types/node@22.20.1)(vite@8.2.1(@types/node@22.20.1))
     optionalDependencies:
       '@she/client':
-        specifier: https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz
-        version: https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz
+        specifier: https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-client-0.1.3.tgz
+        version: https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-client-0.1.3.tgz
       '@she/protocol':
-        specifier: file:vendor/she-protocol-0.1.2.tgz
-        version: file:vendor/she-protocol-0.1.2.tgz
+        specifier: https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-protocol-0.1.2.tgz
+        version: https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-protocol-0.1.2.tgz
       dingtalk-stream:
         specifier: 2.1.6-beta.1
         version: 2.1.6-beta.1
@@ -194,12 +194,12 @@ packages:
   '@rolldown/pluginutils@1.0.1':
     resolution: {integrity: sha512-2j9bGt5Jh8hj+vPtgzPtl72j0yRxHAyumoo6TNfAjsLB04UtpSvPbPcDcBMxz7n+9CYB0c1GxQFxYRg2jimqGw==}
 
-  '@she/client@https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz':
-    resolution: {integrity: sha512-zZsutJ8eb90JfNOE1hkpm5r+ESNkiHy6vNUaitbdQrZ/SSozbfGgRvXgTbpWr15sZWxPKximLPxIak4wO8OBfQ==, tarball: https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz}
-    version: 0.1.2
+  '@she/client@https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-client-0.1.3.tgz':
+    resolution: {integrity: sha512-DkphIvcmJw89Fqz2mIVasMRqWjYKmAOOmEfVSJn4o+75zoyYMte3qx/XIGothe0d/x5EMpRD44jziMCx7qG5Bg==, tarball: https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-client-0.1.3.tgz}
+    version: 0.1.3
 
-  '@she/protocol@file:vendor/she-protocol-0.1.2.tgz':
-    resolution: {integrity: sha512-e+zYRbvp43KR3tUmzzNO2ExU/xiXPdFbkdxghGei1ufPPHY9El6lnC/qLsU73A3DZBapf4HctNSP1UfH6FAwEA==, tarball: file:vendor/she-protocol-0.1.2.tgz}
+  '@she/protocol@https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-protocol-0.1.2.tgz':
+    resolution: {integrity: sha512-OhyESmfyt7FpQebJmRwL0RYzFZ4R4Yb2mzoeYYa87PhMLlSnyspbtgj3LGilqQM35rXlE4N102dmcJmdGzD8IQ==, tarball: https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-protocol-0.1.2.tgz}
     version: 0.1.2
 
   '@standard-schema/spec@1.1.0':
@@ -785,12 +785,12 @@ snapshots:
 
   '@rolldown/pluginutils@1.0.1': {}
 
-  '@she/client@https://github.com/pancong0711/she/releases/download/v0.1.1-packages.1/she-client-0.1.2.tgz':
+  '@she/client@https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-client-0.1.3.tgz':
     dependencies:
-      '@she/protocol': file:vendor/she-protocol-0.1.2.tgz
+      '@she/protocol': https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-protocol-0.1.2.tgz
     optional: true
 
-  '@she/protocol@file:vendor/she-protocol-0.1.2.tgz':
+  '@she/protocol@https://github.com/pancong0711/she/releases/download/v0.1.3-packages.1/she-protocol-0.1.2.tgz':
     optional: true
 
   '@standard-schema/spec@1.1.0': {}

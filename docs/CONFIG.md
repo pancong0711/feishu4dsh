@@ -175,7 +175,8 @@ feishu4dsh-gateway
 
 | feishu4dsh | @she/protocol | @she/client | gateway protocol | 备注 |
 |---|---|---|---|---|
-| 0.25.x | 0.1.2 | 0.1.2 | `gateway.v1` | 本地 `vendor/she-protocol-0.1.2.tgz`；task event fixtures、artifact kind/final、task.failed outcome |
+| 0.26.x | 0.1.2 | 0.1.3 | `gateway.v1` | SHE `v0.1.3-packages.1` 正式 tarball；事件流不再继承 30s HTTP timeout；task event fixtures、artifact kind/final、task.failed outcome |
+| 0.25.x | 0.1.2 | 0.1.2 | `gateway.v1` | task event fixtures、artifact kind/final、task.failed outcome |
 | 0.23.x–0.24.x | 0.1.1 | 0.1.2 | `gateway.v1` | SHE `v0.1.1-packages.1` tarball；原生 `client.message()` 与 `GatewayMessageResult` |
 
 `@she/gateway-sdk` 不是本插件的运行时必需依赖；飞书平台原语通过稳定导出

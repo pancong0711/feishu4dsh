@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.26.1 (2026-12-04)
+
+**SHE client 0.1.3 升级**
+
+- `@she/client` 从 0.1.2 升级到 **0.1.3**：
+  - NDJSON 事件流不再继承普通 HTTP 请求的 30 秒总超时；
+  - 长连接只由调用方 AbortSignal 控制，避免约 30 秒一次的 `aborted` 重连日志；
+- `@she/protocol` 改用正式 Release tarball **0.1.2**；
+- 依赖来源切换为 SHE 正式 packages Release `v0.1.3-packages.1`，移除本地 vendor 依赖；
+- 现有 TaskFold/SHE gateway 代码无需接口改动，兼容性测试通过；
+- 验证：`tsc -b` ✓，Vitest **48 files / 500 tests** ✓。
+
 ## 0.26.0 (2026-12-03)
 
 **DingTalk SHE 任务进度折叠**

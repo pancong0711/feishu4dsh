@@ -17,6 +17,7 @@
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
+| 0.26.1 | 2026-12-04 | **SHE client 0.1.3 升级**：NDJSON 事件流移除 30s HTTP 总超时；`@she/protocol` 0.1.2 改用正式 packages Release tarball；TaskFold/SHE gateway 兼容性回归；48 files / 500 tests |
 | 0.26.0 | 2026-12-03 | **DingTalk 任务进度折叠**：复用 TaskFold core，DingTalk 文本终态状态摘要 + 最终正文、cursor/task state 持久化、artifact 明确降级；48 files / 500 tests |
 | 0.25.0 | 2026-12-03 | **SHE 任务进度折叠**：`@she/protocol` 0.1.2、TaskFoldState/Controller、单状态卡折叠历史、最终正文优先级、final artifact 幂等、outcome/needs_attention、progressMode 与持久化恢复；47 files / 497 tests |
 | 0.24.2 | 2026-12-03 | **dsh 插件兼容性加固**：v0.21.1→v0.24.2 全库审计、legacy 配置逐项一致、可选依赖隔离、无 SHE/DingTalk 依赖根入口 smoke、真实 profile `--dump-config`；44 files / 480 tests |
