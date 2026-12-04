@@ -10,6 +10,7 @@
 
 import {
   makeCapabilitySet,
+  type ArtifactRef,
   type RenderIntent,
   type RenderTarget,
 } from '@she/protocol'
@@ -29,12 +30,19 @@ import {
 } from './gateway.js'
 import type { DingTalkInboundMessage, DingTalkRenderPort, DingTalkSendTarget } from './types.js'
 
+/** Read one SHE artifact through the control-plane client. */
+export type DingTalkArtifactReader = (
+  artifact: ArtifactRef,
+  signal?: AbortSignal,
+) => Promise<{ readonly bytes: Uint8Array; readonly contentType?: string }>
+
 export interface DingTalkChannelAdapterOptions {
   readonly version: string
   /** Stable connector-instance id; included in every inbound event. */
   readonly connectorId?: string
   readonly instanceLabel?: string
   readonly port: DingTalkRenderPort
+  readonly artifactReader?: DingTalkArtifactReader
   readonly onTaskEvent?: SheGatewayAdapter['onTaskEvent']
   readonly now?: () => number
 }
@@ -52,13 +60,25 @@ function sendTargetOf(target: RenderTarget): DingTalkSendTarget {
       : target.conversation.id
   const conversationId = rawConversationId
   const replyToMessageId = target.replyTo?.messageId
+  const replyTargetId = typeof dingtalk?.replyTargetId === 'string' && dingtalk.replyTargetId !== ''
+    ? dingtalk.replyTargetId
+    : undefined
+  const conversationType = dingtalk?.conversationType === 'single' || dingtalk?.conversationType === 'group'
+    ? dingtalk.conversationType
+    : undefined
+  const senderId = typeof dingtalk?.senderId === 'string' && dingtalk.senderId !== '' ? dingtalk.senderId : undefined
+  const robotCode = typeof dingtalk?.robotCode === 'string' && dingtalk.robotCode !== '' ? dingtalk.robotCode : undefined
   return {
     conversationId,
+    ...(conversationType === undefined ? {} : { conversationType }),
+    ...(senderId === undefined ? {} : { senderId }),
+    ...(robotCode === undefined ? {} : { robotCode }),
     ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
+    ...(replyTargetId === undefined ? {} : { replyTargetId }),
   }
 }
 
-const DINGTALK_CAPABILITIES: readonly ConnectorCapability[] = [
+const DINGTALK_BASE_CAPABILITIES: readonly ConnectorCapability[] = [
   'text.inbound',
   'text.outbound',
   'markdown.outbound',
@@ -70,14 +90,18 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
   readonly canUpdateTaskProgress = false
   private sink: SheGatewayInboundSink | undefined
   private readonly now: () => number
+  private readonly capabilities: readonly ConnectorCapability[]
 
   constructor(private readonly options: DingTalkChannelAdapterOptions) {
     this.now = options.now ?? Date.now
+    this.capabilities = options.artifactReader !== undefined && options.port.sendFile !== undefined
+      ? [...DINGTALK_BASE_CAPABILITIES, 'file.outbound']
+      : DINGTALK_BASE_CAPABILITIES
     this.descriptor = {
-      adapterId: options.connectorId ?? 'dingtalk4dsh',
+      adapterId: 'dingtalk4dsh',
       displayName: 'DingTalk',
       version: options.version,
-      capabilities: makeCapabilitySet(DINGTALK_CAPABILITIES),
+      capabilities: makeCapabilitySet(this.capabilities),
       extensions: {
         dingtalk: { transport: 'stream' },
         ...(options.connectorId === undefined ? {} : { connectorId: options.connectorId }),
@@ -90,39 +114,56 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
   }
 
   /** Map and dispatch one normalized DingTalk message. */
-  async dispatchInbound(message: DingTalkInboundMessage): Promise<void> {
+  async dispatchInbound(message: DingTalkInboundMessage): Promise<boolean> {
     const sink = this.sink
     if (sink === undefined) throw new Error('DingTalk channel adapter is not started')
     const context = contextFromDingTalkMessage(message, {
       ...(this.options.connectorId === undefined ? {} : { connectorId: this.options.connectorId }),
       connectorVersion: this.options.version,
       ...(this.options.instanceLabel === undefined ? {} : { instanceLabel: this.options.instanceLabel }),
-      capabilities: DINGTALK_CAPABILITIES,
+      capabilities: this.capabilities,
     })
     if (message.text.trim().startsWith('/')) {
-      await sink.onInbound(commandInvocationFromDingTalk({
+      return await sink.onInbound(commandInvocationFromDingTalk({
         ...context,
         rawCommand: message.text.trim(),
-      }))
-      return
+      })) !== false
     }
-    await sink.onInbound(messageEventFromDingTalk({
+    return await sink.onInbound(messageEventFromDingTalk({
       ...context,
       text: message.text,
-    }))
+    })) !== false
   }
 
   async render(target: RenderTarget, intent: RenderIntent): Promise<SheRenderReceipt> {
-    const output = renderIntentAsText(intent)
     let delivered: { readonly messageId?: string } | void
-    if (output.kind === 'text') {
-      delivered = await this.options.port.sendText(sendTargetOf(target), output.text, output.markdown)
+    if (intent.kind === 'file' && this.options.artifactReader !== undefined && this.options.port.sendFile !== undefined) {
+      try {
+        const downloaded = await this.options.artifactReader(intent.artifact)
+        delivered = await this.options.port.sendFile(sendTargetOf(target), {
+          fileName: intent.artifact.fileName,
+          bytes: downloaded.bytes,
+          ...(downloaded.contentType === undefined ? {} : { contentType: downloaded.contentType }),
+        })
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        delivered = await this.options.port.sendText(
+          sendTargetOf(target),
+          `SHE 文件 ${intent.artifact.fileName} 发送失败：${reason}`,
+          false,
+        )
+      }
     } else {
-      delivered = await this.options.port.sendText(
-        sendTargetOf(target),
-        `SHE 当前无法在钉钉上展示该内容：${output.reason}`,
-        false,
-      )
+      const output = renderIntentAsText(intent)
+      if (output.kind === 'text') {
+        delivered = await this.options.port.sendText(sendTargetOf(target), output.text, output.markdown)
+      } else {
+        delivered = await this.options.port.sendText(
+          sendTargetOf(target),
+          `SHE 当前无法在钉钉上展示该内容：${output.reason}`,
+          false,
+        )
+      }
     }
     return {
       renderId: intent.renderId,

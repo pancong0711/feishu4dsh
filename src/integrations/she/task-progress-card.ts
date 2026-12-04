@@ -26,6 +26,13 @@ function statusLabel(status: TaskProgressView['status']): string {
   }
 }
 
+function terminalStatus(status: TaskProgressView['status']): boolean {
+  return status === 'completed'
+    || status === 'failed'
+    || status === 'cancelled'
+    || status === 'interrupted'
+}
+
 function stageLabel(stage: string | undefined): string | undefined {
   if (stage === undefined || stage === '') return undefined
   switch (stage) {
@@ -78,7 +85,7 @@ function historyText(view: TaskProgressView): string {
  */
 export function taskProgressCard(view: TaskProgressView, mode: Exclude<TaskProgressMode, 'verbose'>): object {
   const elements: object[] = []
-  const stage = stageLabel(view.currentStage)
+  const stage = terminalStatus(view.status) ? undefined : stageLabel(view.currentStage)
   const statusLine = [
     `**状态：**${statusLabel(view.status)}`,
     ...(stage === undefined ? [] : [`**阶段：**${stage}`]),
@@ -115,7 +122,7 @@ export function taskProgressCard(view: TaskProgressView, mode: Exclude<TaskProgr
 
 /** One concise text fallback when the status card cannot be updated. */
 export function taskProgressFallbackText(view: TaskProgressView): string {
-  const stage = stageLabel(view.currentStage)
+  const stage = terminalStatus(view.status) ? undefined : stageLabel(view.currentStage)
   return [
     `任务 ${view.taskRef === undefined ? view.taskId.slice(-8) : `#${view.taskRef}`}：${statusLabel(view.status)}`,
     ...(view.queuePosition === undefined ? [] : [`排队 #${String(view.queuePosition)}`]),

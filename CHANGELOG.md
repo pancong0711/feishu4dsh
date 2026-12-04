@@ -1,19 +1,34 @@
 # Changelog
 
+## 0.26.3 (2026-12-04)
+
+**DingTalk 可靠性、文件发送与回复网络加固**
+
+- 入站可靠性：标准化消息先写入 0600 原子 spool，再 ACK；SHE/DSH 成功接收后删除，
+  重启时恢复未完成消息；崩溃不再静默丢消息。
+- 同会话 FIFO：同一 conversation 严格串行，不同 conversation 可并发；发送路径同样按
+  会话串行并节流。
+- sessionWebhook registry：入站生成稳定 `replyTargetId`，按 message/conversation 解析；
+  默认 90 分钟保守 TTL，过期返回稳定 `dingtalk_session_webhook_expired`。
+- webhook 安全：URL 只允许 HTTPS 可信 host（默认 `oapi.dingtalk.com`），错误信息不输出
+  webhook 原文；成功发送清空旧错误。
+- 发送可靠性：有限重试、429/5xx/网络错误分类、空/畸形响应失败、长文本按代码围栏安全分片。
+- 文件发送：实现企业机器人媒体上传与群聊/单聊 `sampleFile` 发送；Markdown 报告本地转为
+  DOCX；仅在 artifact reader 与发送能力可用时声明 `file.outbound`，失败时文字降级。
+- 状态修正：启动失败/SHE unavailable 显示 `process.state=failed`，adapterId 固定
+  `dingtalk4dsh`，DSH raw 移除 replyWebhook 并限制流式缓冲。
+- 回复网络加固：文本 webhook POST 使用 Node HTTPS，失败自动回退系统 curl；curl 配置通过
+  stdin 传入；网络错误展开 code/errno/syscall/hostname/address/port 与嵌套 cause；
+  回复失败标记为传输错误而非 `SHE error`。
+- 验证：tsc 通过，Vitest 52 files / 529 tests 通过。
+
 ## 0.26.2 (2026-12-04)
 
-**DingTalk 回复网络错误诊断与投递加固**
+**DingTalk 回复网络错误诊断**
 
-- 钉钉 `sessionWebhook` 回复不再把 Node fetch 的裸 `fetch failed` 误报成 `SHE error`；
-  回复失败现在标记为 `DingTalk reply transport failed`，并展开底层 `code/syscall/hostname/address/port`
-  与嵌套 `cause`，便于区分 DNS、TLS、连接拒绝、代理和平台 HTTP 错误。
-- 生产回复 POST 改为 Node `https.request`，不再依赖 undici/global fetch；Node HTTPS
-  失败时自动回退系统 `curl`。curl 配置通过 stdin 传入，sessionWebhook 与正文不进入
-  进程 argv，避免临时 access token 出现在进程列表。
-- 钉钉平台 HTTP 返回错误仍单独显示 `DingTalk reply failed: <errmsg>`；只有网络传输
-  失败才使用新的传输错误路径。
-- 回归测试覆盖嵌套 fetch cause 展开、DingTalkReplyError 分类和错误标签；上游测试
-  48 files / 502 tests 通过。
+- 文本 sessionWebhook 回复改用 Node `https.request`，失败回退系统 `curl`；
+- 网络错误展开嵌套 `cause`，回复失败不再误标为 `SHE error`；
+- curl 配置通过 stdin 传入，webhook URL / access token 不进入进程 argv。
 
 ## 0.26.1 (2026-12-04)
 

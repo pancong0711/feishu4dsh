@@ -122,6 +122,7 @@ export function createDshChannelPort(
         clientId: config.dingtalkClientId,
         clientSecret: config.dingtalkClientSecret,
         report,
+        ...(config.dingtalkRobotCode === '' ? {} : { robotCode: config.dingtalkRobotCode }),
       }),
       authorization,
       requireMention: config.requireMention,

@@ -251,7 +251,7 @@ dingtalk4dsh-gateway --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `DINGTALK_CLIENT_ID` / `DINGTALK_CLIENT_SECRET` | — | 必填；只保存在 connector 进程 |
-| `DINGTALK_ROBOT_CODE` | — | 机器人 code；首期文本不依赖，后续主动推送/卡片使用 |
+| `DINGTALK_ROBOT_CODE` | — | 机器人 code；文本不依赖。文件发送需要它，或使用 Stream 入站 payload 自带 robotCode |
 | `DINGTALK_CONNECTOR_ID` | `dingtalk4dsh` | 稳定 connector 实例 id |
 | `DINGTALK_INSTANCE_LABEL` | — | 状态展示标签 |
 | `DINGTALK_REQUIRE_MENTION` | `true` | 群聊是否必须 @ 机器人 |
@@ -263,6 +263,13 @@ dingtalk4dsh-gateway --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 | `DINGTALK4DSH_PROGRESS_HISTORY_LIMIT` | `50` | 折叠历史上限（>=1） |
 | `DINGTALK4DSH_PROGRESS_THROTTLE_MS` | `500` | 状态更新节流（>=0） |
 | `DINGTALK4DSH_TASK_STATE_DIR` | cursor 同目录 `tasks/` | TaskFoldState 持久化目录 |
+| `DINGTALK4DSH_INBOUND_SPOOL_DIR` | cursor 同目录 `inbox/` | 入站持久化 spool；0700 目录、0600 文件，SHE 接收成功后才删除 |
+| `DINGTALK_SESSION_WEBHOOK_TTL_MS` | `5400000` | sessionWebhook 本地登记 TTL（90 分钟）；过期返回 `dingtalk_session_webhook_expired` |
+| `DINGTALK4DSH_MAX_TEXT_CHARS` | `3000` | 单条文本/Markdown 安全分片上限 |
+| `DINGTALK4DSH_SEND_MAX_ATTEMPTS` | `3` | webhook 发送最大尝试次数（429/5xx/网络错误有限重试） |
+| `DINGTALK4DSH_SEND_RETRY_BASE_MS` | `250` | 重试指数退避基数 |
+| `DINGTALK4DSH_SEND_MIN_INTERVAL_MS` | `100` | 同会话连续发送最小间隔 |
+| `DINGTALK_ALLOWED_WEBHOOK_HOSTS` | `oapi.dingtalk.com` | sessionWebhook 可信 host 白名单，逗号分隔 |
 | `SHE_CONTROL_SOCKET` / `SHE_TOKEN_FILE` / `SHE_TIMEOUT_MS` | 同飞书 | SHE gateway.v1 连接 |
 | `DINGTALK_SHE_CURSOR_FILE` | `$XDG_STATE_HOME/dingtalk4dsh/she-events.cursor` | 事件游标，0600 原子写 |
 
@@ -275,12 +282,17 @@ dingtalk4dsh-gateway --doctor-json --env-file ~/.config/dingtalk4dsh/dingtalk4ds
 dingtalk4dsh-gateway --status-json --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 ```
 
-首期能力：`text.inbound`、`text.outbound`、`markdown.outbound`。卡片、文件、审批、
-图片、reaction 和主动推送不声明支持；收到不支持的 RenderIntent 时返回可读文本或明确
-错误，不静默丢弃。`sessionWebhook` 只在 connector 内存中用于回复，不写入状态、日志、
-SHE 数据库或 agent prompt。
+能力：`text.inbound`、`text.outbound`、`markdown.outbound`；当 connector 能下载 SHE
+artifact 时额外声明 `file.outbound`。文件通过企业机器人 OpenAPI 发送：媒体先上传到
+`https://oapi.dingtalk.com/media/upload`，群聊走 `/v1.0/robot/groupMessages/send`，单聊走
+`/v1.0/robot/oToMessages/batchSend`，`msgKey=sampleFile`。钉钉官方文件格式为
+`xlsx/pdf/zip/rar/doc/docx`；SHE 常见的 `.md` 会本地转换为 `.docx` 后发送。其它格式或
+发送失败会发一条明确文字降级消息，不静默丢弃。卡片、审批、图片、reaction 和主动推送
+仍不声明支持。`sessionWebhook` 只在 connector 内存与 0600 入站 spool 中用于回复，
+不写入状态、日志、SHE 数据库或 agent prompt。入站回调在 spool 持久化后才 ACK；同一
+conversation 的消息串行交给 SHE，进程崩溃后启动时会恢复未完成 spool。
 
-DingTalk 同样复用 SHE 任务折叠核心，但首期文本能力不支持消息更新，因此：
+DingTalk 同样复用 SHE 任务折叠核心，但文本能力不支持消息更新，因此：
 
 - accepted/progress/tool/reasoning 只进入内存 TaskFoldState，不逐条发消息；
 - 终态发送一条紧凑状态摘要；

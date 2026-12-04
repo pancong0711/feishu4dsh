@@ -7,6 +7,7 @@
  * @module feishu4dsh/platforms/dingtalk/she-gateway
  */
 
+import { dirname, join } from 'node:path'
 import type { SheRuntimeClient, SheRuntimeStartResult } from '../../integrations/she/runtime.js'
 import { statusErrorOf, type ConnectorProcessState, type ConnectorStatusError, type ConnectorStatusV1 } from '../connector-status.js'
 import type { DingTalkRenderPort } from './types.js'
@@ -14,10 +15,12 @@ import { SheIntegrationRuntime } from '../../integrations/she/runtime.js'
 import { createSheClient } from '../../integrations/she/client.js'
 import type { SheEventCursorStore } from '../../integrations/she/events.js'
 import { DingTalkChannelAdapter } from './adapter.js'
-import { DingTalkReplyError } from './stream-transport.js'
 import type { DingTalkInboundMessage, DingTalkTransport } from './types.js'
 import type { DingTalkGatewayConfig } from './config.js'
 import type { TaskFoldStore } from '../../integrations/she/task-fold.js'
+import { ConversationQueue } from './conversation-queue.js'
+import { DingTalkTransportError } from './errors.js'
+import { FileDingTalkInboundSpool, type DingTalkInboundSpool } from './inbound-spool.js'
 
 export interface DingTalkGatewayHealth extends ConnectorStatusV1 {
   readonly connector: 'dingtalk4dsh'
@@ -33,6 +36,7 @@ export interface DingTalkGatewayOptions {
   readonly createClient?: (config: DingTalkGatewayConfig['she']) => Promise<SheRuntimeClient>
   readonly cursorStore?: SheEventCursorStore
   readonly taskFoldStore?: TaskFoldStore
+  readonly inboundSpool?: DingTalkInboundSpool
 }
 
 function isAllowed(
@@ -55,6 +59,9 @@ export class DingTalkSheGateway {
   private readonly adapter: DingTalkChannelAdapter
   private readonly runtime: SheIntegrationRuntime
   private readonly transport: DingTalkTransport
+  private readonly inboundSpool: DingTalkInboundSpool
+  private activeClient: SheRuntimeClient | undefined
+  private readonly inboundQueue = new ConversationQueue()
   private started = false
   private startedAt: number | undefined
   private lastOutboundAt: number | null = null
@@ -67,43 +74,65 @@ export class DingTalkSheGateway {
       throw new Error('DingTalkSheGateway requires an explicit transport')
     }
     this.transport = options.transport
+    this.inboundSpool = options.inboundSpool ?? new FileDingTalkInboundSpool(
+      options.config.inboundSpoolDir ?? join(dirname(options.config.cursorFile), 'inbox'),
+    )
     const trackedPort: DingTalkRenderPort = {
       sendText: async (target, text, markdown) => {
         try {
           const result = await this.transport.sendText(target, text, markdown)
           this.lastOutboundAt = Date.now()
+          this.lastTransportError = null
           return result
         } catch (error) {
-          const replyError = error instanceof DingTalkReplyError
-            ? error
-            : new DingTalkReplyError(
-                `DingTalk reply delivery failed: ${error instanceof Error ? error.message : String(error)}`,
-                { cause: error },
-              )
-          this.lastTransportError = statusErrorOf(replyError, 'dingtalk_send_failed', '检查 sessionWebhook 是否过期以及机器人权限')
-          throw replyError
+          this.lastTransportError = statusErrorOf(error, 'dingtalk_send_failed', '检查 sessionWebhook 是否过期以及机器人权限')
+          throw error
         }
       },
+      ...(this.transport.sendFile === undefined ? {} : {
+        sendFile: async (target, file) => {
+          try {
+            const result = await this.transport.sendFile?.(target, file)
+            this.lastOutboundAt = Date.now()
+            this.lastTransportError = null
+            return result
+          } catch (error) {
+            this.lastTransportError = statusErrorOf(error, 'dingtalk_file_send_failed', '检查钉钉 robotCode、发送权限与媒体上传接口')
+            throw error
+          }
+        },
+      }),
     }
     this.adapter = new DingTalkChannelAdapter({
       version: options.version,
       connectorId: options.config.connectorId,
       ...(options.config.instanceLabel === undefined ? {} : { instanceLabel: options.config.instanceLabel }),
       port: trackedPort,
+      artifactReader: async artifact => {
+        const client = this.activeClient
+        if (client?.downloadArtifact === undefined) {
+          throw new Error('SHE client does not expose artifact download')
+        }
+        return await client.downloadArtifact(artifact.id)
+      },
     })
     const createClient = options.createClient ?? (config => createSheClient(config))
     this.runtime = new SheIntegrationRuntime({
       config: options.config.she,
       adapter: this.adapter,
-      createClient: async config => await createClient(config),
-      requiredCapabilities: ['text.inbound', 'text.outbound'],
+      createClient: async config => {
+        const client = await createClient(config)
+        this.activeClient = client
+        return client
+      },
+      requiredCapabilities: ['text.inbound', 'text.outbound', 'markdown.outbound'],
       progressMode: options.config.progressMode ?? 'collapse',
       ...(options.config.progressHistoryLimit === undefined ? {} : { taskFoldHistoryLimit: options.config.progressHistoryLimit }),
       ...(options.config.progressThrottleMs === undefined ? {} : { taskFoldThrottleMs: options.config.progressThrottleMs }),
       ...(options.cursorStore === undefined ? {} : { cursorStore: options.cursorStore }),
       ...(options.taskFoldStore === undefined ? {} : { taskFoldStore: options.taskFoldStore }),
-      onError: error => options.report(error instanceof DingTalkReplyError
-        ? `dingtalk4dsh: ${error.message}`
+      onError: error => options.report(error instanceof DingTalkTransportError
+        ? `dingtalk4dsh: ${error.code}: ${error.message}`
         : `dingtalk4dsh: SHE error: ${error instanceof Error ? error.message : String(error)}`),
     })
   }
@@ -115,10 +144,12 @@ export class DingTalkSheGateway {
   status(): DingTalkGatewayHealth {
     const probe = this.runtime.probe
     const transport = this.transport.status()
-    const processState: ConnectorProcessState = this.started ? 'running' : 'stopped'
-    const transportError = transport.lastError === null
-      ? this.lastTransportError
-      : statusErrorOf(new Error(transport.lastError), 'dingtalk_transport_error', '检查钉钉应用状态与 Stream 长连接')
+    const processState: ConnectorProcessState = this.startFailure !== null || this.runtime.state === 'unavailable'
+      ? 'failed'
+      : this.started ? 'running' : 'stopped'
+    const transportError = this.lastTransportError ?? (transport.lastError === null
+      ? null
+      : statusErrorOf(new Error(transport.lastError), 'dingtalk_transport_error', '检查钉钉应用状态与 Stream 长连接'))
     const missing = probe?.missing ?? []
     const capabilityError: ConnectorStatusError | null = missing.length === 0
       ? null
@@ -200,19 +231,15 @@ export class DingTalkSheGateway {
    */
   async start(): Promise<SheRuntimeStartResult> {
     if (this.started) throw new Error('DingTalk SHE gateway is already started')
+    this.startFailure = null
     const result = await this.runtime.start()
     if (!result.ok) {
       this.startFailure = statusErrorOf(result.failure, result.failure.code, '检查 SHE socket、token 与 gateway.v1 兼容性')
       return result
     }
     try {
-      await this.transport.start(message => {
-        void this.handleInbound(message).catch(error => {
-          this.options.report(
-            `dingtalk4dsh: inbound message failed: ${error instanceof Error ? error.message : String(error)}`,
-          )
-        })
-      })
+      await this.restoreInboundSpool()
+      await this.transport.start(async message => await this.acceptInbound(message))
       this.started = true
       this.startedAt = Date.now()
       this.lastHelloAt = Date.now()
@@ -222,12 +249,48 @@ export class DingTalkSheGateway {
       return result
     } catch (error) {
       this.startFailure = statusErrorOf(error, 'dingtalk_connect_failed', '检查钉钉 Client ID/Secret、机器人能力与 Stream 长连接')
+      await this.transport.stop().catch(() => undefined)
       await this.runtime.stop().catch(() => undefined)
       throw error
     }
   }
 
-  private async handleInbound(message: DingTalkInboundMessage): Promise<void> {
+  /**
+   * Persist first, then return so the transport can ACK. Actual SHE work runs
+   * on a per-conversation FIFO; only a successful handoff removes the spool.
+   */
+  private async acceptInbound(message: DingTalkInboundMessage): Promise<void> {
+    await this.inboundSpool.save(message)
+    this.scheduleInbound(message)
+  }
+
+  private scheduleInbound(message: DingTalkInboundMessage): void {
+    void this.inboundQueue.enqueue(message.conversationId, async () => {
+      try {
+        const delivered = await this.handleInbound(message)
+        if (delivered) await this.inboundSpool.delete(message.messageId)
+      } catch (error) {
+        this.options.report(
+          `dingtalk4dsh: inbound message failed; kept in spool: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }).catch(error => {
+      this.options.report(
+        `dingtalk4dsh: inbound queue failure: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    })
+  }
+
+  private async restoreInboundSpool(): Promise<void> {
+    const recovered = await this.inboundSpool.loadAll()
+    for (const entry of recovered) {
+      this.transport.registerInbound?.(entry.message)
+      this.options.report(`dingtalk4dsh: recovering spooled inbound message ${entry.message.messageId}`)
+      this.scheduleInbound(entry.message)
+    }
+  }
+
+  private async handleInbound(message: DingTalkInboundMessage): Promise<boolean> {
     if (!isAllowed(
       message,
       this.options.config.dingtalk.senderAllowlist,
@@ -236,16 +299,16 @@ export class DingTalkSheGateway {
       this.options.report(
         `dingtalk4dsh: message rejected by ACL (conversation=${message.conversationId} sender=${message.senderId})`,
       )
-      return
+      return true
     }
     if (
       message.conversationType === 'group'
       && this.options.config.dingtalk.requireMention
       && !message.mentionedBot
     ) {
-      return
+      return true
     }
-    await this.adapter.dispatchInbound(message)
+    return await this.adapter.dispatchInbound(message)
   }
 
   async stop(): Promise<void> {
@@ -253,6 +316,14 @@ export class DingTalkSheGateway {
     this.startedAt = undefined
     this.lastHelloAt = null
     await this.transport.stop().catch(() => undefined)
+    await Promise.race([
+      this.inboundQueue.drain(),
+      new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 5_000)
+        timer.unref?.()
+      }),
+    ])
     await this.runtime.stop().catch(() => undefined)
+    this.activeClient = undefined
   }
 }

@@ -22,12 +22,27 @@ export interface DingTalkInboundMessage {
   readonly createAt?: number
   /** Kept internal to the transport; never serialized into gateway.v1. */
   readonly replyWebhook?: string
+  /** Opaque connector-owned reply target; safe for SHE/DSH metadata. */
+  readonly replyTargetId?: string
 }
 
 /** Platform-neutral outbound target reusable by SHE and future dsh adapters. */
 export interface DingTalkSendTarget {
   readonly conversationId: string
+  readonly conversationType?: DingTalkConversationType
+  /** Actor/user id used as the single-chat receiver. */
+  readonly senderId?: string
+  readonly robotCode?: string
   readonly replyToMessageId?: string
+  /** Preferred stable connector-owned target id. */
+  readonly replyTargetId?: string
+}
+
+/** File primitive consumed by DingTalk enterprise-robot OpenAPI. */
+export interface DingTalkOutboundFile {
+  readonly fileName: string
+  readonly bytes: Uint8Array
+  readonly contentType?: string
 }
 
 /** Outbound DingTalk primitives consumed by the SHE adapter. */
@@ -36,6 +51,11 @@ export interface DingTalkRenderPort {
     target: DingTalkSendTarget,
     text: string,
     markdown: boolean,
+  ): Promise<{ readonly messageId?: string } | void>
+  /** Optional native file delivery through enterprise-robot OpenAPI. */
+  sendFile?(
+    target: DingTalkSendTarget,
+    file: DingTalkOutboundFile,
   ): Promise<{ readonly messageId?: string } | void>
 }
 
@@ -48,7 +68,9 @@ export interface DingTalkTransportStatus {
 
 /** Transport lifecycle and inbound callback used by the connector runtime. */
 export interface DingTalkTransport extends DingTalkRenderPort {
-  start(onMessage: (message: DingTalkInboundMessage) => void): Promise<void>
+  start(onMessage: (message: DingTalkInboundMessage) => void | Promise<void>): Promise<void>
+  /** Register a recovered durable message without waiting for a new callback. */
+  registerInbound?(message: DingTalkInboundMessage): void
   stop(): Promise<void>
   status(): DingTalkTransportStatus
 }

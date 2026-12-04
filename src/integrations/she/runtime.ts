@@ -409,7 +409,7 @@ export class SheIntegrationRuntime {
   }
 
   /** Dispatch one already-mapped gateway inbound event. */
-  async dispatchInbound(event: GatewayInboundEvent): Promise<void> {
+  async dispatchInbound(event: GatewayInboundEvent): Promise<boolean> {
     const client = this.client
     if (client === undefined) throw new Error('SHE runtime is not ready')
     const target = targetOf(event)
@@ -418,12 +418,12 @@ export class SheIntegrationRuntime {
       if (event.kind === 'command') {
         const result = await client.command(event)
         await this.renderResult(target, result)
-        return
+        return true
       }
       if (event.kind === 'interaction') {
         const result = await client.interaction(event)
         await this.renderResult(target, result)
-        return
+        return true
       }
       if (event.kind === 'message') {
         if (client.message === undefined) {
@@ -436,7 +436,7 @@ export class SheIntegrationRuntime {
             'SHE accepted the message without taskId/topicId; later task events cannot be correlated to this Feishu conversation',
           ))
         }
-        return
+        return true
       }
       await this.options.adapter.render(target, {
         kind: 'text',
@@ -445,10 +445,12 @@ export class SheIntegrationRuntime {
         format: 'plain',
         text: 'This Feishu message type is not supported by SHE gateway.v1.',
       })
+      return true
     } catch (error) {
       this.lastErrorValue = error
       await this.renderAndRemember(target, errorIntent(requestId, error)).catch(() => undefined)
       this.options.onError?.(error)
+      return false
     }
   }
 

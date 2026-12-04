@@ -37,6 +37,7 @@ export interface DingTalkSheContext {
   readonly conversationType: 'single' | 'group'
   readonly messageId?: string
   readonly robotCode?: string
+  readonly replyTargetId?: string
 }
 
 function dingTalkExtensions(input: DingTalkSheContext): Readonly<Record<string, unknown>> {
@@ -44,8 +45,10 @@ function dingTalkExtensions(input: DingTalkSheContext): Readonly<Record<string, 
     dingtalk: {
       conversationId: input.conversationId,
       conversationType: input.conversationType,
+      senderId: input.senderId,
       ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
       ...(input.robotCode === undefined ? {} : { robotCode: input.robotCode }),
+      ...(input.replyTargetId === undefined ? {} : { replyTargetId: input.replyTargetId }),
     },
   }
 }
@@ -187,5 +190,6 @@ export function contextFromDingTalkMessage(
     conversationType: message.conversationType,
     messageId: message.messageId,
     ...(message.robotCode === undefined ? {} : { robotCode: message.robotCode }),
+    ...(message.replyTargetId === undefined ? {} : { replyTargetId: message.replyTargetId }),
   }
 }

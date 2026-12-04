@@ -17,7 +17,7 @@
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
-| 0.26.2 | 2026-12-04 | **DingTalk 回复投递加固**：webhook POST 改用 Node HTTPS + curl 回退、展开 fetch 底层 cause、回复失败不再误标为 SHE 错误；48 files / 502 tests |
+| 0.26.3 | 2026-12-04 | **DingTalk 可靠性与文件发送**：入站 spool/ACK、会话 FIFO、webhook TTL/重试/分片、OpenAPI 文件发送与 md→docx、Node HTTPS + curl 回复回退；52 files / 529 tests |
 | 0.26.1 | 2026-12-04 | **SHE client 0.1.3 升级**：NDJSON 事件流移除 30s HTTP 总超时；`@she/protocol` 0.1.2 改用正式 packages Release tarball；TaskFold/SHE gateway 兼容性回归；48 files / 500 tests |
 | 0.26.0 | 2026-12-03 | **DingTalk 任务进度折叠**：复用 TaskFold core，DingTalk 文本终态状态摘要 + 最终正文、cursor/task state 持久化、artifact 明确降级；48 files / 500 tests |
 | 0.25.0 | 2026-12-03 | **SHE 任务进度折叠**：`@she/protocol` 0.1.2、TaskFoldState/Controller、单状态卡折叠历史、最终正文优先级、final artifact 幂等、outcome/needs_attention、progressMode 与持久化恢复；47 files / 497 tests |

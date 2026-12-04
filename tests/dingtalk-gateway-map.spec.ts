@@ -26,6 +26,7 @@ const inbound: DingTalkInboundMessage = {
   mentionedBot: true,
   robotCode: 'robot-1',
   replyWebhook: 'https://oapi.dingtalk.com/robot/send?access_token=redacted',
+  replyTargetId: 'dt-target:1',
 }
 
 describe('DingTalk -> SHE gateway mapping', () => {

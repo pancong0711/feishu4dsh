@@ -4,21 +4,31 @@
  * This adapter deliberately keeps the official `dingtalk-stream` SDK behind a
  * lazy, narrow boundary:
  * - the connector can be built/tested without the SDK installed;
- * - inbound SDK payloads are normalized before entering SHE mapping;
- * - outbound text uses the per-message `sessionWebhook` returned by DingTalk.
+ * - inbound SDK payloads are normalized before entering SHE/DSH mapping;
+ * - inbound callbacks are ACKed only after the caller durably accepts the
+ *   message, so a crash no longer silently loses DingTalk work;
+ * - outbound text uses a TTL-bounded per-message `sessionWebhook` registry.
  *
- * Initial scope is text replies to recent robot messages. If the session
- * webhook expires, delivery fails explicitly. A future OpenAPI sender can be
- * added behind the same DingTalkRenderPort.
+ * Initial scope is text replies to recent robot messages. A future OpenAPI
+ * sender can be added behind the same DingTalkRenderPort for long-running
+ * tasks whose sessionWebhook has expired.
  * @module feishu4dsh/platforms/dingtalk/stream-transport
  */
 
-import { spawn } from 'node:child_process'
-import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { splitWithCodeFences } from '../../util.js'
+import { DingTalkTransportError } from './errors.js'
+import { DingTalkFileApi } from './file-api.js'
+import {
+  describeDingTalkNetworkError,
+  postJsonToDingTalkWebhook,
+  postJsonWithFetch,
+  type DingTalkWebhookResponse,
+} from './webhook-http.js'
 import type {
   DingTalkInboundMessage,
+  DingTalkOutboundFile,
   DingTalkSendTarget,
   DingTalkTransport,
   DingTalkTransportStatus,
@@ -51,54 +61,6 @@ interface DingTalkSdkModule {
   readonly TOPIC_ROBOT: string
 }
 
-/** One HTTP response from the DingTalk sessionWebhook endpoint. */
-export interface DingTalkWebhookResponse {
-  readonly status: number
-  readonly text: string
-}
-
-/** A reply-delivery failure, not a SHE backend failure. */
-export class DingTalkReplyError extends Error {
-  readonly code = 'dingtalk_reply_failed'
-
-  constructor(message: string, options: { readonly cause?: unknown } = {}) {
-    super(message, options.cause === undefined ? undefined : { cause: options.cause })
-    this.name = 'DingTalkReplyError'
-  }
-}
-
-/** Flatten native fetch/undici error causes so logs are actionable. */
-export function describeDingTalkNetworkError(error: unknown): string {
-  const pieces: string[] = []
-  const seen = new Set<unknown>()
-  const add = (value: unknown, depth: number): void => {
-    if (value === undefined || value === null || depth > 4) return
-    if (typeof value === 'string') {
-      if (value.trim() !== '') pieces.push(value.trim())
-      return
-    }
-    if (typeof value !== 'object') {
-      pieces.push(String(value))
-      return
-    }
-    if (seen.has(value)) return
-    seen.add(value)
-    const record = value as Record<string, unknown>
-    if (value instanceof Error && value.message !== '') pieces.push(value.message)
-    else if (typeof record.message === 'string' && record.message !== '') pieces.push(record.message)
-    for (const key of ['code', 'errno', 'syscall', 'hostname', 'address', 'port'] as const) {
-      const field = record[key]
-      if (field !== undefined && field !== null && field !== '') pieces.push(`${key}=${String(field)}`)
-    }
-    add(record.cause, depth + 1)
-    if (Array.isArray(record.errors)) {
-      for (const nested of record.errors) add(nested, depth + 1)
-    }
-  }
-  add(error, 0)
-  return [...new Set(pieces)].join('; ') || 'unknown network error'
-}
-
 export interface DingTalkStreamTransportOptions {
   readonly clientId: string
   readonly clientSecret: string
@@ -106,138 +68,37 @@ export interface DingTalkStreamTransportOptions {
   /** Injection seams for tests; production lazy-loads the official SDK. */
   readonly loadSdk?: () => DingTalkSdkModule
   readonly fetch?: typeof fetch
-  /** Test seam for the webhook POST path. Production uses Node HTTPS + curl fallback. */
+  /** Test seam for the text webhook POST path. */
   readonly postJson?: (url: string, body: string, timeoutMs: number) => Promise<DingTalkWebhookResponse>
+  readonly now?: () => number
+  readonly sleep?: (ms: number) => Promise<void>
+  /** Conservative bound for DingTalk's transient sessionWebhook. */
+  readonly webhookTtlMs?: number
+  readonly webhookMaxEntries?: number
+  readonly allowedWebhookHosts?: readonly string[]
+  readonly maxTextChars?: number
+  readonly sendMaxAttempts?: number
+  readonly sendRetryBaseMs?: number
+  readonly sendMinIntervalMs?: number
+  /** Fallback robotCode for enterprise-robot file sends. */
+  readonly robotCode?: string
+  /** Injection seams for file API tests. */
+  readonly fileApi?: Pick<DingTalkFileApi, 'sendFile'>
+  readonly apiBaseUrl?: string
+  readonly oapiBaseUrl?: string
 }
 
-function postJsonWithFetch(fetcher: typeof fetch, url: string, body: string, timeoutMs: number): Promise<DingTalkWebhookResponse> {
-  return fetcher(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body,
-    signal: AbortSignal.timeout(timeoutMs),
-  }).then(async response => ({ status: response.status, text: await response.text() }))
+interface WebhookTarget {
+  readonly id: string
+  readonly conversationId: string
+  readonly messageId: string
+  readonly webhook: string
+  readonly createdAt: number
+  readonly expiresAt: number
+  lastUsedAt: number
 }
 
-function postJsonWithNode(url: string, body: string, timeoutMs: number): Promise<DingTalkWebhookResponse> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    let parsed: URL
-    try { parsed = new URL(url) } catch (error) { rejectPromise(error); return }
-    const request = parsed.protocol === 'https:' ? httpsRequest : httpRequest
-    const req = request(parsed, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'content-length': String(Buffer.byteLength(body)),
-      },
-      timeout: timeoutMs,
-    }, response => {
-      response.setEncoding('utf8')
-      let text = ''
-      response.on('data', chunk => { text += String(chunk) })
-      response.on('end', () => resolvePromise({ status: response.statusCode ?? 0, text }))
-      response.on('error', rejectPromise)
-    })
-    req.on('timeout', () => req.destroy(new Error(`request timed out after ${String(timeoutMs)}ms`)))
-    req.on('error', rejectPromise)
-    req.end(body)
-  })
-}
-
-function curlConfigLiteral(value: string): string {
-  const slash = String.fromCharCode(92)
-  const quote = String.fromCharCode(34)
-  const carriageReturn = String.fromCharCode(13)
-  const lineFeed = String.fromCharCode(10)
-  const tab = String.fromCharCode(9)
-  let escaped = ''
-  for (const character of value) {
-    if (character === slash) escaped += slash + slash
-    else if (character === quote) escaped += slash + quote
-    else if (character === carriageReturn) escaped += slash + 'r'
-    else if (character === lineFeed) escaped += slash + 'n'
-    else if (character === tab) escaped += slash + 't'
-    else escaped += character
-  }
-  return quote + escaped + quote
-}
-
-/**
- * Curl fallback for hosts where Node's fetch/undici transport fails while curl
- * works. The webhook URL and body are passed through stdin as a curl config so
- * the ephemeral access token never appears in the process argv.
- */
-function postJsonWithCurl(url: string, body: string, timeoutMs: number): Promise<DingTalkWebhookResponse> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const slash = String.fromCharCode(92)
-    const lineFeed = String.fromCharCode(10)
-    const seconds = Math.max(1, Math.ceil(timeoutMs / 1_000))
-    const config = [
-      'silent',
-      'show-error',
-      `max-time = ${String(seconds)}`,
-      'connect-timeout = 5',
-      `url = ${curlConfigLiteral(url)}`,
-      'header = "content-type: application/json"',
-      `data-binary = ${curlConfigLiteral(body)}`,
-      `write-out = "${slash}n%{http_code}"`,
-    ].join(lineFeed) + lineFeed
-    const child = spawn('curl', ['--config', '-'], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-      shell: false,
-    })
-    let stdout = ''
-    let stderr = ''
-    const timer = setTimeout(() => {
-      try { child.kill('SIGKILL') } catch { /* already exited */ }
-    }, timeoutMs + 5_000)
-    timer.unref?.()
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', chunk => { stdout += String(chunk) })
-    child.stderr.on('data', chunk => { stderr += String(chunk) })
-    child.once('error', error => {
-      clearTimeout(timer)
-      rejectPromise(error)
-    })
-    child.once('close', code => {
-      clearTimeout(timer)
-      if (code !== 0) {
-        const detail = stderr.trim() === '' ? '' : `: ${stderr.trim().slice(0, 500)}`
-        rejectPromise(new Error(`curl exited with code ${String(code)}${detail}`))
-        return
-      }
-      const newline = stdout.lastIndexOf(lineFeed)
-      const status = newline < 0 ? Number.NaN : Number(stdout.slice(newline + 1).trim())
-      if (!Number.isInteger(status) || status < 100 || status > 599) {
-        rejectPromise(new Error('curl returned no valid HTTP status'))
-        return
-      }
-      resolvePromise({ status, text: newline < 0 ? '' : stdout.slice(0, newline) })
-    })
-    child.stdin.once('error', error => {
-      clearTimeout(timer)
-      rejectPromise(error)
-    })
-    child.stdin.end(config)
-  })
-}
-
-async function postJsonProduction(url: string, body: string, timeoutMs: number): Promise<DingTalkWebhookResponse> {
-  try {
-    return await postJsonWithNode(url, body, timeoutMs)
-  } catch (nodeError) {
-    try {
-      return await postJsonWithCurl(url, body, timeoutMs)
-    } catch (curlError) {
-      throw new DingTalkReplyError(
-        `DingTalk reply transport failed: node=${describeDingTalkNetworkError(nodeError)}; curl=${describeDingTalkNetworkError(curlError)}`,
-        { cause: nodeError },
-      )
-    }
-  }
-}
+const DEFAULT_ALLOWED_WEBHOOK_HOSTS: readonly string[] = ['oapi.dingtalk.com']
 
 function recordOf(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -251,6 +112,14 @@ function stringOf(value: unknown): string | undefined {
 
 function booleanOf(value: unknown): boolean {
   return value === true || value === 'true' || value === 1
+}
+
+function delay(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
 }
 
 /**
@@ -288,12 +157,26 @@ export function normalizeDingTalkRobotMessage(raw: unknown): DingTalkInboundMess
   }
 }
 
-function validateDingTalkSessionUrl(value: string | undefined): string {
-  if (value === undefined) throw new Error('DingTalk reply webhook is unavailable for this target')
-  let url: URL
-  try { url = new URL(value) } catch { throw new Error('DingTalk reply webhook is invalid') }
-  if (url.protocol !== 'https:') throw new Error('DingTalk reply webhook must use https')
-  return url.toString()
+/** Bounded dedupe set used for inbound callback idempotency. */
+class RecentIds {
+  private readonly ids = new Set<string>()
+  private readonly order: string[] = []
+
+  constructor(private readonly limit: number) {}
+
+  has(id: string): boolean {
+    return this.ids.has(id)
+  }
+
+  add(id: string): void {
+    if (this.ids.has(id)) return
+    this.ids.add(id)
+    this.order.push(id)
+    while (this.order.length > this.limit) {
+      const oldest = this.order.shift()
+      if (oldest !== undefined) this.ids.delete(oldest)
+    }
+  }
 }
 
 /**
@@ -304,17 +187,53 @@ function validateDingTalkSessionUrl(value: string | undefined): string {
  */
 export class DingTalkStreamTransport implements DingTalkTransport {
   private sdkClient: DingTalkSdkClient | undefined
-  private onMessage: ((message: DingTalkInboundMessage) => void) | undefined
+  private onMessage: ((message: DingTalkInboundMessage) => void | Promise<void>) | undefined
   private connected = false
   private lastError: string | null = null
   private lastInboundAt: number | null = null
-  private readonly replyWebhooks = new Map<string, string>()
-  private readonly conversationWebhooks = new Map<string, string>()
+  private readonly targets = new Map<string, WebhookTarget>()
+  private readonly messageTargets = new Map<string, string>()
+  private readonly conversationTargets = new Map<string, string>()
+  private readonly seenInbound = new RecentIds(2_048)
+  private readonly inFlightInbound = new Set<string>()
+  private readonly sendTails = new Map<string, Promise<void>>()
+  private readonly nextSendAt = new Map<string, number>()
   private sdk: DingTalkSdkModule | undefined
   private readonly fetcher: typeof fetch
+  private readonly now: () => number
+  private readonly sleep: (ms: number) => Promise<void>
+  private readonly webhookTtlMs: number
+  private readonly webhookMaxEntries: number
+  private readonly allowedWebhookHosts: readonly string[]
+  private readonly maxTextChars: number
+  private readonly sendMaxAttempts: number
+  private readonly sendRetryBaseMs: number
+  private readonly sendMinIntervalMs: number
+  private readonly fileApi: Pick<DingTalkFileApi, 'sendFile'>
 
   constructor(private readonly options: DingTalkStreamTransportOptions) {
     this.fetcher = options.fetch ?? fetch
+    this.now = options.now ?? Date.now
+    this.sleep = options.sleep ?? delay
+    this.webhookTtlMs = options.webhookTtlMs ?? 90 * 60 * 1_000
+    this.webhookMaxEntries = Math.max(1, options.webhookMaxEntries ?? 512)
+    this.allowedWebhookHosts = options.allowedWebhookHosts?.length
+      ? options.allowedWebhookHosts
+      : DEFAULT_ALLOWED_WEBHOOK_HOSTS
+    this.maxTextChars = Math.max(1, options.maxTextChars ?? 3_000)
+    this.sendMaxAttempts = Math.max(1, options.sendMaxAttempts ?? 3)
+    this.sendRetryBaseMs = Math.max(0, options.sendRetryBaseMs ?? 250)
+    this.sendMinIntervalMs = Math.max(0, options.sendMinIntervalMs ?? 100)
+    this.fileApi = options.fileApi ?? new DingTalkFileApi({
+      clientId: options.clientId,
+      clientSecret: options.clientSecret,
+      ...(options.robotCode === undefined ? {} : { robotCode: options.robotCode }),
+      ...(options.report === undefined ? {} : { report: options.report }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+      ...(options.apiBaseUrl === undefined ? {} : { apiBaseUrl: options.apiBaseUrl }),
+      ...(options.oapiBaseUrl === undefined ? {} : { oapiBaseUrl: options.oapiBaseUrl }),
+      fetch: this.fetcher,
+    })
   }
 
   private loadOfficialSdk(): DingTalkSdkModule {
@@ -329,7 +248,170 @@ export class DingTalkStreamTransport implements DingTalkTransport {
     }
   }
 
-  async start(onMessage: (message: DingTalkInboundMessage) => void): Promise<void> {
+  private validateSessionUrl(value: string | undefined): string {
+    if (value === undefined) {
+      throw new DingTalkTransportError(
+        'dingtalk_session_webhook_expired',
+        'DingTalk sessionWebhook is unavailable for this target',
+        true,
+      )
+    }
+    let url: URL
+    try { url = new URL(value) } catch {
+      throw new DingTalkTransportError(
+        'dingtalk_session_webhook_invalid',
+        'DingTalk sessionWebhook is invalid',
+        false,
+      )
+    }
+    if (url.protocol !== 'https:') {
+      throw new DingTalkTransportError(
+        'dingtalk_session_webhook_invalid',
+        'DingTalk sessionWebhook must use https',
+        false,
+      )
+    }
+    const hostname = url.hostname.toLowerCase()
+    const trusted = this.allowedWebhookHosts.some(host => {
+      const normalized = host.trim().toLowerCase()
+      return normalized !== '' && (hostname === normalized || hostname.endsWith(`.${normalized}`))
+    })
+    if (!trusted) {
+      throw new DingTalkTransportError(
+        'dingtalk_session_webhook_host_not_allowed',
+        `DingTalk sessionWebhook host is not allowed: ${hostname}`,
+        false,
+      )
+    }
+    return url.toString()
+  }
+
+  private registerTarget(message: DingTalkInboundMessage): DingTalkInboundMessage {
+    if (message.replyWebhook === undefined) return message
+    let webhook: string
+    try {
+      webhook = this.validateSessionUrl(message.replyWebhook)
+    } catch (error) {
+      this.lastError = error instanceof Error ? error.message : String(error)
+      this.options.report?.(`dingtalk4dsh: ignored invalid sessionWebhook: ${this.lastError}`)
+      return message
+    }
+    const id = message.replyTargetId ?? `dt-target:${randomUUID()}`
+    const now = this.now()
+    const target: WebhookTarget = {
+      id,
+      conversationId: message.conversationId,
+      messageId: message.messageId,
+      webhook,
+      createdAt: now,
+      expiresAt: now + this.webhookTtlMs,
+      lastUsedAt: now,
+    }
+    this.targets.set(id, target)
+    this.messageTargets.set(message.messageId, id)
+    this.conversationTargets.set(message.conversationId, id)
+    this.trimTargets()
+    return { ...message, replyTargetId: id }
+  }
+
+  /** Register one recovered spool message without a new SDK callback. */
+  registerInbound(message: DingTalkInboundMessage): void {
+    this.registerTarget(message)
+    this.seenInbound.add(message.messageId)
+  }
+
+  private trimTargets(): void {
+    const now = this.now()
+    for (const [id, target] of this.targets) {
+      if (target.expiresAt > now) continue
+      this.targets.delete(id)
+      if (this.messageTargets.get(target.messageId) === id) this.messageTargets.delete(target.messageId)
+      if (this.conversationTargets.get(target.conversationId) === id) this.conversationTargets.delete(target.conversationId)
+    }
+    while (this.targets.size > this.webhookMaxEntries) {
+      const oldest = this.targets.keys().next()
+      if (oldest.done === true) break
+      const target = this.targets.get(oldest.value)
+      this.targets.delete(oldest.value)
+      if (target !== undefined) {
+        if (this.messageTargets.get(target.messageId) === target.id) this.messageTargets.delete(target.messageId)
+        if (this.conversationTargets.get(target.conversationId) === target.id) this.conversationTargets.delete(target.conversationId)
+      }
+    }
+  }
+
+  private lookupTarget(id: string | undefined): WebhookTarget | undefined {
+    if (id === undefined) return undefined
+    const target = this.targets.get(id)
+    if (target === undefined) return undefined
+    if (target.expiresAt <= this.now()) {
+      this.targets.delete(id)
+      if (this.messageTargets.get(target.messageId) === id) this.messageTargets.delete(target.messageId)
+      if (this.conversationTargets.get(target.conversationId) === id) this.conversationTargets.delete(target.conversationId)
+      return undefined
+    }
+    return target
+  }
+
+  private webhookFor(target: DingTalkSendTarget): { readonly webhook: string; readonly target?: WebhookTarget } {
+    let entry = this.lookupTarget(target.replyTargetId)
+    if (entry === undefined && target.replyToMessageId !== undefined) {
+      entry = this.lookupTarget(this.messageTargets.get(target.replyToMessageId))
+    }
+    if (entry === undefined) {
+      entry = this.lookupTarget(this.conversationTargets.get(target.conversationId))
+    }
+    if (entry === undefined) {
+      throw new DingTalkTransportError(
+        'dingtalk_session_webhook_expired',
+        'DingTalk sessionWebhook is unavailable or expired for this conversation',
+        true,
+      )
+    }
+    return { webhook: this.validateSessionUrl(entry.webhook), target: entry }
+  }
+
+  private acknowledge(client: DingTalkSdkClient, messageId: string): void {
+    try { client.socketCallBackResponse(messageId, {}) } catch { /* best effort ACK */ }
+  }
+
+  private async handleDownstream(client: DingTalkSdkClient, downstream: DingTalkSdkDownstream): Promise<void> {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(downstream.data) as unknown
+    } catch (error) {
+      this.lastError = error instanceof Error ? error.message : String(error)
+      this.options.report?.(`dingtalk4dsh: malformed inbound callback acknowledged: ${this.lastError}`)
+      this.acknowledge(client, downstream.headers.messageId)
+      return
+    }
+    const normalized = normalizeDingTalkRobotMessage(parsed)
+    if (normalized === undefined) {
+      this.options.report?.('dingtalk4dsh: ignored unsupported non-text robot message')
+      this.acknowledge(client, downstream.headers.messageId)
+      return
+    }
+    const message = this.registerTarget(normalized)
+    if (this.seenInbound.has(message.messageId) || this.inFlightInbound.has(message.messageId)) {
+      this.acknowledge(client, downstream.headers.messageId)
+      return
+    }
+    this.inFlightInbound.add(message.messageId)
+    try {
+      if (this.onMessage === undefined) throw new Error('DingTalk inbound callback is not configured')
+      await this.onMessage(message)
+      this.seenInbound.add(message.messageId)
+      this.inFlightInbound.delete(message.messageId)
+      this.lastInboundAt = this.now()
+      this.acknowledge(client, downstream.headers.messageId)
+    } catch (error) {
+      this.inFlightInbound.delete(message.messageId)
+      this.lastError = error instanceof Error ? error.message : String(error)
+      this.options.report?.(`dingtalk4dsh: inbound callback failed (will not ACK): ${this.lastError}`)
+    }
+  }
+
+  async start(onMessage: (message: DingTalkInboundMessage) => void | Promise<void>): Promise<void> {
     if (this.sdkClient !== undefined) throw new Error('DingTalk Stream transport is already started')
     this.onMessage = onMessage
     const sdk = this.sdk ?? (this.sdk = this.options.loadSdk?.() ?? this.loadOfficialSdk())
@@ -339,32 +421,13 @@ export class DingTalkStreamTransport implements DingTalkTransport {
       debug: false,
     })
     client.registerCallbackListener(sdk.TOPIC_ROBOT, downstream => {
-      // ACK before parsing/forwarding. SHE work is asynchronous and DingTalk
-      // must not redeliver the same message while the agent is running.
-      try { client.socketCallBackResponse(downstream.headers.messageId, {}) } catch { /* best effort Ack */ }
-      try {
-        const parsed = JSON.parse(downstream.data) as unknown
-        const message = normalizeDingTalkRobotMessage(parsed)
-        if (message === undefined) {
-          this.options.report?.('dingtalk4dsh: ignored unsupported non-text robot message')
-          return
-        }
-        this.lastInboundAt = Date.now()
-        if (message.replyWebhook !== undefined) {
-          this.replyWebhooks.set(message.messageId, message.replyWebhook)
-          this.conversationWebhooks.set(message.conversationId, message.replyWebhook)
-          this.trimWebhookMaps()
-        }
-        this.onMessage?.(message)
-      } catch (error) {
-        this.lastError = error instanceof Error ? error.message : String(error)
-        this.options.report?.(`dingtalk4dsh: inbound callback failed: ${this.lastError}`)
-      }
+      void this.handleDownstream(client, downstream)
     })
     this.sdkClient = client
     try {
       await client.connect()
       this.connected = true
+      this.lastError = null
     } catch (error) {
       this.connected = false
       this.lastError = error instanceof Error ? error.message : String(error)
@@ -374,33 +437,17 @@ export class DingTalkStreamTransport implements DingTalkTransport {
     }
   }
 
-  private trimWebhookMaps(): void {
-    while (this.replyWebhooks.size > 512) {
-      const oldest = this.replyWebhooks.keys().next()
-      if (oldest.done === true) break
-      this.replyWebhooks.delete(oldest.value)
-    }
-    while (this.conversationWebhooks.size > 512) {
-      const oldest = this.conversationWebhooks.keys().next()
-      if (oldest.done === true) break
-      this.conversationWebhooks.delete(oldest.value)
-    }
+  private safeError(error: unknown, webhook?: string): string {
+    const raw = error instanceof Error ? error.message : String(error)
+    return webhook === undefined || webhook === '' ? raw : raw.split(webhook).join('[REDACTED_WEBHOOK]')
   }
 
-  private webhookFor(target: DingTalkSendTarget): string | undefined {
-    if (target.replyToMessageId !== undefined) {
-      const byMessage = this.replyWebhooks.get(target.replyToMessageId)
-      if (byMessage !== undefined) return byMessage
-    }
-    return this.conversationWebhooks.get(target.conversationId)
-  }
-
-  async sendText(
+  private async postChunk(
     target: DingTalkSendTarget,
     text: string,
     markdown: boolean,
-  ): Promise<{ readonly messageId?: string } | void> {
-    const webhook = validateDingTalkSessionUrl(this.webhookFor(target))
+  ): Promise<void> {
+    const resolved = this.webhookFor(target)
     const body = markdown
       ? { msgtype: 'markdown', markdown: { title: 'Agent', text } }
       : { msgtype: 'text', text: { content: text } }
@@ -408,29 +455,124 @@ export class DingTalkStreamTransport implements DingTalkTransport {
     let response: DingTalkWebhookResponse
     try {
       if (this.options.postJson !== undefined) {
-        response = await this.options.postJson(webhook, payloadText, 15_000)
+        response = await this.options.postJson(resolved.webhook, payloadText, 15_000)
       } else if (this.options.fetch !== undefined) {
-        response = await postJsonWithFetch(this.options.fetch, webhook, payloadText, 15_000)
+        response = await postJsonWithFetch(this.options.fetch, resolved.webhook, payloadText, 15_000)
       } else {
-        response = await postJsonProduction(webhook, payloadText, 15_000)
+        response = await postJsonToDingTalkWebhook(resolved.webhook, payloadText, 15_000)
       }
     } catch (error) {
-      this.lastError = error instanceof DingTalkReplyError
-        ? error.message
-        : `DingTalk reply transport failed: ${describeDingTalkNetworkError(error)}`
-      this.options.report?.(`dingtalk4dsh: ${this.lastError}`)
-      throw error instanceof DingTalkReplyError ? error : new DingTalkReplyError(this.lastError, { cause: error })
+      throw new DingTalkTransportError(
+        'dingtalk_reply_network_error',
+        `DingTalk reply request failed: ${describeDingTalkNetworkError(error)}`,
+        true,
+      )
     }
     const raw = response.text
     let payload: Record<string, unknown> | undefined
     try { payload = raw === '' ? undefined : recordOf(JSON.parse(raw)) } catch { payload = undefined }
     const errcode = payload?.errcode
-    if (response.status < 200 || response.status >= 300 || (typeof errcode === 'number' && errcode !== 0)) {
-      const message = typeof payload?.errmsg === 'string' ? payload.errmsg : `HTTP ${String(response.status)}`
-      this.lastError = `DingTalk reply failed: ${message}`
-      throw new Error(this.lastError)
+    if (response.status < 200 || response.status >= 300) {
+      const message = typeof payload?.errmsg === 'string'
+        ? this.safeError(payload.errmsg, resolved.webhook)
+        : `HTTP ${String(response.status)}`
+      throw new DingTalkTransportError(
+        'dingtalk_reply_http_error',
+        `DingTalk reply failed: ${message}`,
+        response.status === 429 || response.status >= 500,
+        response.status,
+      )
     }
+    if (typeof errcode !== 'number') {
+      throw new DingTalkTransportError(
+        'dingtalk_reply_invalid_response',
+        'DingTalk reply returned an empty or malformed response',
+        true,
+        response.status,
+      )
+    }
+    if (errcode !== 0) {
+      const message = typeof payload?.errmsg === 'string'
+        ? this.safeError(payload.errmsg, resolved.webhook)
+        : `errcode ${String(errcode)}`
+      throw new DingTalkTransportError(
+        'dingtalk_reply_api_error',
+        `DingTalk reply failed: ${message}`,
+        false,
+        response.status,
+      )
+    }
+    if (resolved.target !== undefined) resolved.target.lastUsedAt = this.now()
+  }
+
+  private async sendWithRetry(target: DingTalkSendTarget, text: string, markdown: boolean): Promise<void> {
+    let lastFailure: DingTalkTransportError | undefined
+    for (let attempt = 1; attempt <= this.sendMaxAttempts; attempt += 1) {
+      try {
+        await this.postChunk(target, text, markdown)
+        this.lastError = null
+        return
+      } catch (error) {
+        const failure = error instanceof DingTalkTransportError
+          ? error
+          : new DingTalkTransportError(
+              'dingtalk_reply_failed',
+              this.safeError(error),
+              false,
+            )
+        lastFailure = failure
+        this.lastError = failure.message
+        if (!failure.retryable || attempt >= this.sendMaxAttempts) throw failure
+        this.options.report?.(
+          `dingtalk4dsh: send attempt ${String(attempt)}/${String(this.sendMaxAttempts)} failed, retrying: ${failure.message}`,
+        )
+        await this.sleep(this.sendRetryBaseMs * (2 ** (attempt - 1)))
+      }
+    }
+    throw lastFailure ?? new DingTalkTransportError('dingtalk_reply_failed', 'DingTalk reply failed', false)
+  }
+
+  private enqueueSend<T>(conversationId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.sendTails.get(conversationId) ?? Promise.resolve()
+    const result = previous.catch(() => undefined).then(async () => {
+      const waitMs = Math.max(0, (this.nextSendAt.get(conversationId) ?? 0) - this.now())
+      if (waitMs > 0) await this.sleep(waitMs)
+      try {
+        return await work()
+      } finally {
+        this.nextSendAt.set(conversationId, this.now() + this.sendMinIntervalMs)
+      }
+    })
+    const tail = result.then(() => undefined, () => undefined)
+    this.sendTails.set(conversationId, tail)
+    void tail.then(() => {
+      if (this.sendTails.get(conversationId) === tail) this.sendTails.delete(conversationId)
+    })
+    return result
+  }
+
+  async sendText(
+    target: DingTalkSendTarget,
+    text: string,
+    markdown: boolean,
+  ): Promise<{ readonly messageId?: string } | void> {
+    if (text.trim() === '') return
+    const chunks = splitWithCodeFences(text, this.maxTextChars)
+    await this.enqueueSend(target.conversationId, async () => {
+      for (let index = 0; index < chunks.length; index += 1) {
+        const chunk = chunks[index] ?? ''
+        if (chunk !== '') await this.sendWithRetry(target, chunk, markdown)
+        if (index + 1 < chunks.length) await this.sleep(this.sendMinIntervalMs)
+      }
+    })
     return undefined
+  }
+
+  async sendFile(
+    target: DingTalkSendTarget,
+    file: DingTalkOutboundFile,
+  ): Promise<{ readonly messageId?: string } | void> {
+    return await this.enqueueSend(target.conversationId, async () => await this.fileApi.sendFile(target, file))
   }
 
   async stop(): Promise<void> {
@@ -438,8 +580,10 @@ export class DingTalkStreamTransport implements DingTalkTransport {
     this.sdkClient = undefined
     this.connected = false
     this.onMessage = undefined
-    this.replyWebhooks.clear()
-    this.conversationWebhooks.clear()
+    this.targets.clear()
+    this.messageTargets.clear()
+    this.conversationTargets.clear()
+    this.inFlightInbound.clear()
     try { client?.disconnect() } catch { /* best effort */ }
   }
 

@@ -109,7 +109,7 @@ Connector Core
 | `src/host.ts` | dsh 宿主服务的窄契约（唯一适配面） | —（dsh 特有） |
 | `src/runtime.ts` | Cordis `apply`：bootstrap、settings、端口装配、拆卸 | —（dsh 特有） |
 | `src/integrations/she/**` | SHE `gateway.v1` 适配库：config/client、消息/命令/交互映射、RenderIntent→飞书、artifact、事件 cursor/快照恢复、任务进度折叠（`task-fold*`）；只依赖 `@she/protocol`/`@she/client`，不承载 SHE 业务状态 | 外置 control-plane channel adapter |
-| `src/platforms/dingtalk/**` | DingTalk Stream Mode 平台层：SDK、消息归一化、SHE adapter、DSH ChannelPort、headless CLI/status；同一 SessionWebhook 目标不进入 SHE | 钉钉平台 adapter |
+| `src/platforms/dingtalk/**` | DingTalk Stream Mode 平台层：SDK、消息归一化、耐久入站 spool/同会话 FIFO、TTL sessionWebhook target registry、机器人 OpenAPI 文件上传/发送、SHE adapter、DSH ChannelPort、headless CLI/status；SessionWebhook 原文不进入 SHE | 钉钉平台 adapter |
 
 ## 4. 能力映射：Hermes 飞书适配器 → 本插件
 

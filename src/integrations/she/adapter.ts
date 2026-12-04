@@ -24,7 +24,8 @@ import type { TaskProgressMode, TaskProgressView } from './task-fold.js'
 
 /** Inbound command/interaction sink supplied by the integration runtime. */
 export interface SheGatewayInboundSink {
-  onInbound(event: GatewayInboundEvent): Promise<void>
+  /** `false` means the event was not durably forwarded and may be retried. */
+  onInbound(event: GatewayInboundEvent): Promise<void | boolean>
 }
 
 /** Delivery receipt for one rendered intent. */

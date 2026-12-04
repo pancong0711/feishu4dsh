@@ -6,6 +6,7 @@ import type { Authorization } from '../src/acl.js'
 class FakeDingTalkTransport implements DingTalkTransport {
   private onMessage: ((message: DingTalkInboundMessage) => void) | undefined
   readonly sent: { target: { conversationId: string; replyToMessageId?: string }; text: string; markdown: boolean }[] = []
+  readonly sentFiles: { target: Record<string, unknown>; fileName: string; bytes: Uint8Array }[] = []
   connected = false
 
   async start(onMessage: (message: DingTalkInboundMessage) => void): Promise<void> {
@@ -21,6 +22,9 @@ class FakeDingTalkTransport implements DingTalkTransport {
   }
   async sendText(target: { conversationId: string; replyToMessageId?: string }, text: string, markdown: boolean): Promise<void> {
     this.sent.push({ target, text, markdown })
+  }
+  async sendFile(target: Record<string, unknown>, file: { fileName: string; bytes: Uint8Array }): Promise<void> {
+    this.sentFiles.push({ target, fileName: file.fileName, bytes: file.bytes })
   }
   status(): DingTalkTransportStatus {
     return { connected: this.connected, lastError: null, lastInboundAt: null, reconnecting: false }
@@ -56,10 +60,10 @@ describe('DingTalk DSH port', () => {
       authorization: auth(),
       requireMention: true,
     })
-    const messages: unknown[] = []
-    port.on('message', message => { messages.push(message) })
+    const messages: Array<Record<string, unknown>> = []
+    port.on('message', message => { messages.push(message as Record<string, unknown>) })
     await port.connect()
-    transport.emit(inbound())
+    transport.emit(inbound({ replyWebhook: 'https://oapi.dingtalk.com/robot/send?access_token=secret' }))
     expect(messages).toHaveLength(1)
     expect(messages[0]).toMatchObject({
       messageId: 'm1',
@@ -68,12 +72,38 @@ describe('DingTalk DSH port', () => {
       senderId: 'u1',
       content: 'hello',
     })
+    expect(messages[0]?.raw).not.toHaveProperty('replyWebhook')
     await port.send('c1', { text: 'reply' }, { replyTo: 'm1' })
     expect(transport.sent[0]).toEqual({
-      target: { conversationId: 'c1', replyToMessageId: 'm1' },
+      target: { conversationId: 'c1', conversationType: 'single', senderId: 'u1', replyToMessageId: 'm1' },
       text: 'reply',
       markdown: false,
     })
+    await port.disconnect()
+  })
+
+  it('routes DSH file sends through the transport with inbound sender/robot metadata', async () => {
+    const transport = new FakeDingTalkTransport()
+    const port = new DingTalkDshPort({
+      connectorId: 'dingtalk-owner',
+      transport,
+      authorization: auth(),
+      requireMention: false,
+    })
+    await port.connect()
+    transport.emit(inbound({ robotCode: 'robot-1' }))
+    await port.send('c1', { file: { source: Buffer.from('pdf'), fileName: 'report.pdf' } })
+    expect(transport.sentFiles).toHaveLength(1)
+    expect(transport.sentFiles[0]).toMatchObject({
+      target: {
+        conversationId: 'c1',
+        conversationType: 'single',
+        senderId: 'u1',
+        robotCode: 'robot-1',
+      },
+      fileName: 'report.pdf',
+    })
+    expect(Buffer.from(transport.sentFiles[0]!.bytes).toString()).toBe('pdf')
     await port.disconnect()
   })
 
@@ -116,6 +146,26 @@ describe('DingTalk DSH port', () => {
       },
     })
     expect(transport.sent[1]).toMatchObject({ text: 'part-1 part-2', markdown: true })
+    await port.disconnect()
+  })
+
+  it('caps the degraded streaming buffer instead of growing without bound', async () => {
+    const transport = new FakeDingTalkTransport()
+    const port = new DingTalkDshPort({
+      connectorId: 'dingtalk-owner',
+      transport,
+      authorization: auth(),
+      requireMention: false,
+      streamBufferMaxChars: 5,
+    })
+    await port.connect()
+    await expect(port.stream('c1', {
+      markdown: async controller => {
+        await controller.append('123')
+        await controller.append('456')
+      },
+    })).rejects.toMatchObject({ code: 'dingtalk_stream_buffer_limit' })
+    expect(transport.sent).toEqual([])
     await port.disconnect()
   })
 

@@ -41,6 +41,15 @@ export interface DingTalkGatewayConfig {
   readonly progressMode?: TaskProgressMode
   readonly progressHistoryLimit?: number
   readonly progressThrottleMs?: number
+  /** Durable inbound spool directory; defaults beside the cursor file. */
+  readonly inboundSpoolDir?: string
+  /** Conservative sessionWebhook TTL in milliseconds. */
+  readonly webhookTtlMs?: number
+  readonly maxTextChars?: number
+  readonly sendMaxAttempts?: number
+  readonly sendRetryBaseMs?: number
+  readonly sendMinIntervalMs?: number
+  readonly allowedWebhookHosts?: readonly string[]
 }
 
 export class DingTalkConfigError extends Error {
@@ -143,8 +152,15 @@ export function loadDingTalkGatewayConfig(
   const robotCode = valueOf(env, 'DINGTALK_ROBOT_CODE')
   const cursorFile = cursorFileOf(env)
   const taskStateDir = absolutePathOf(env, 'DINGTALK4DSH_TASK_STATE_DIR') ?? join(dirname(cursorFile), 'tasks')
+  const inboundSpoolDir = absolutePathOf(env, 'DINGTALK4DSH_INBOUND_SPOOL_DIR') ?? join(dirname(cursorFile), 'inbox')
   const progressHistoryLimit = positiveInteger(env, 'DINGTALK4DSH_PROGRESS_HISTORY_LIMIT', 1) ?? 50
   const progressThrottleMs = positiveInteger(env, 'DINGTALK4DSH_PROGRESS_THROTTLE_MS', 0) ?? 500
+  const webhookTtlMs = positiveInteger(env, 'DINGTALK_SESSION_WEBHOOK_TTL_MS', 1) ?? 90 * 60 * 1_000
+  const maxTextChars = positiveInteger(env, 'DINGTALK4DSH_MAX_TEXT_CHARS', 1) ?? 3_000
+  const sendMaxAttempts = positiveInteger(env, 'DINGTALK4DSH_SEND_MAX_ATTEMPTS', 1) ?? 3
+  const sendRetryBaseMs = positiveInteger(env, 'DINGTALK4DSH_SEND_RETRY_BASE_MS', 0) ?? 250
+  const sendMinIntervalMs = positiveInteger(env, 'DINGTALK4DSH_SEND_MIN_INTERVAL_MS', 0) ?? 100
+  const allowedWebhookHosts = listOf(env, 'DINGTALK_ALLOWED_WEBHOOK_HOSTS')
   return {
     connector: 'dingtalk4dsh',
     connectorId: valueOf(env, 'DINGTALK_CONNECTOR_ID') ?? 'dingtalk4dsh',
@@ -161,6 +177,13 @@ export function loadDingTalkGatewayConfig(
     she,
     cursorFile,
     taskStateDir,
+    inboundSpoolDir,
+    webhookTtlMs,
+    maxTextChars,
+    sendMaxAttempts,
+    sendRetryBaseMs,
+    sendMinIntervalMs,
+    ...(allowedWebhookHosts.length === 0 ? {} : { allowedWebhookHosts }),
     progressMode: progressModeOf(env),
     progressHistoryLimit,
     progressThrottleMs,
@@ -214,6 +237,13 @@ export function safeDingTalkConfigSummary(
     },
     cursorFile: config.cursorFile,
     taskStateDir: config.taskStateDir,
+    inboundSpoolDir: config.inboundSpoolDir ?? null,
+    webhookTtlMs: config.webhookTtlMs ?? 90 * 60 * 1_000,
+    maxTextChars: config.maxTextChars ?? 3_000,
+    sendMaxAttempts: config.sendMaxAttempts ?? 3,
+    sendRetryBaseMs: config.sendRetryBaseMs ?? 250,
+    sendMinIntervalMs: config.sendMinIntervalMs ?? 100,
+    allowedWebhookHosts: config.allowedWebhookHosts ?? ['oapi.dingtalk.com'],
     progressMode: config.progressMode ?? 'collapse',
     progressHistoryLimit: config.progressHistoryLimit ?? 50,
     progressThrottleMs: config.progressThrottleMs ?? 500,

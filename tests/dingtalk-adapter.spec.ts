@@ -41,12 +41,13 @@ const inbound: DingTalkInboundMessage = {
 }
 
 describe('DingTalkChannelAdapter', () => {
-  it('declares only text/markdown capabilities', () => {
-    const adapter = new DingTalkChannelAdapter({ version: 'test', port: port() })
+  it('declares only text/markdown capabilities and keeps the adapter id stable', () => {
+    const adapter = new DingTalkChannelAdapter({ version: 'test', connectorId: 'dingtalk-owner', port: port() })
     expect(adapter.descriptor).toMatchObject({
       adapterId: 'dingtalk4dsh',
       displayName: 'DingTalk',
       capabilities: makeCapabilitySet(['text.inbound', 'text.outbound', 'markdown.outbound']),
+      extensions: { connectorId: 'dingtalk-owner' },
     })
   })
 
@@ -60,6 +61,43 @@ describe('DingTalkChannelAdapter', () => {
     expect(events[0]).toMatchObject({ text: 'hello SHE', conversation: { id: 'dingtalk:cid-1' } })
     expect(events[1]).toMatchObject({ rawCommand: '/help' })
     await adapter.stop()
+  })
+
+  it('advertises file.outbound and sends file RenderIntents through the render port', async () => {
+    const files: Array<{ fileName: string; bytes: Uint8Array; contentType?: string }> = []
+    const adapter = new DingTalkChannelAdapter({
+      version: 'test',
+      port: {
+        async sendText() { return undefined },
+        async sendFile(_target, file) {
+          files.push(file)
+          return { messageId: 'file-1' }
+        },
+      },
+      artifactReader: async () => ({ bytes: Buffer.from('artifact'), contentType: 'text/markdown' }),
+      now: () => 789,
+    })
+    expect(adapter.descriptor.capabilities.values).toContain('file.outbound')
+    await adapter.start({ onInbound: async () => true })
+    const receipt = await adapter.render(target(), {
+      kind: 'file',
+      renderId: 'file-render-1',
+      sequence: 4,
+      artifact: { id: 'artifact-1', fileName: 'report.md', bytes: 8, mediaType: 'text/markdown' },
+      caption: 'report',
+      approval: 'channel-policy',
+    })
+    expect(receipt).toEqual({
+      renderId: 'file-render-1',
+      sequence: 4,
+      deliveredAt: 789,
+      messageId: 'file-1',
+    })
+    expect(files).toEqual([{
+      fileName: 'report.md',
+      bytes: Buffer.from('artifact'),
+      contentType: 'text/markdown',
+    }])
   })
 
   it('renders text and flattens semantic cards, but reports unsupported interactions', async () => {

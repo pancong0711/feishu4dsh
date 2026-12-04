@@ -41,16 +41,21 @@ export type { DingTalkDshPortOptions } from './dsh-port.js'
 export { DingTalkSheGateway } from './she-gateway.js'
 export type { DingTalkGatewayHealth, DingTalkGatewayOptions } from './she-gateway.js'
 export type { ConnectorProcessState, ConnectorStatusError, ConnectorStatusV1 } from '../connector-status.js'
-export {
-  DingTalkReplyError,
-  DingTalkStreamTransport,
-  describeDingTalkNetworkError,
-  normalizeDingTalkRobotMessage,
-} from './stream-transport.js'
-export type { DingTalkStreamTransportOptions, DingTalkWebhookResponse } from './stream-transport.js'
+export { DingTalkStreamTransport, normalizeDingTalkRobotMessage } from './stream-transport.js'
+export { describeDingTalkNetworkError, postJsonToDingTalkWebhook } from './webhook-http.js'
+export type { DingTalkWebhookResponse } from './webhook-http.js'
+export { DingTalkTransportError } from './errors.js'
+export { DingTalkFileApi, prepareDingTalkFile } from './file-api.js'
+export type { DingTalkFileApiOptions, PreparedDingTalkFile } from './file-api.js'
+export { markdownToDocx } from './markdown-to-docx.js'
+export { ConversationQueue } from './conversation-queue.js'
+export { FileDingTalkInboundSpool } from './inbound-spool.js'
+export type { DingTalkInboundSpool } from './inbound-spool.js'
+export type { DingTalkStreamTransportOptions } from './stream-transport.js'
 export type {
   DingTalkConversationType,
   DingTalkInboundMessage,
+  DingTalkOutboundFile,
   DingTalkRenderPort,
   DingTalkSendTarget,
   DingTalkTransport,

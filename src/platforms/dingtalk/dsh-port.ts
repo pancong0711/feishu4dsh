@@ -8,6 +8,7 @@
  * @module feishu4dsh/platforms/dingtalk/dsh-port
  */
 
+import { readFile } from 'node:fs/promises'
 import type { Authorization } from '../../acl.js'
 import type {
   ChannelPort,
@@ -20,7 +21,8 @@ import type {
   SendResult,
   StreamInput,
 } from '../../adapter.js'
-import type { DingTalkInboundMessage, DingTalkTransport } from './types.js'
+import type { DingTalkInboundMessage, DingTalkSendTarget, DingTalkTransport } from './types.js'
+import { DingTalkTransportError } from './errors.js'
 
 export interface DingTalkDshPortOptions {
   readonly connectorId: string
@@ -28,6 +30,8 @@ export interface DingTalkDshPortOptions {
   readonly authorization: Authorization
   readonly requireMention: boolean
   readonly report?: (line: string) => void
+  /** Hard cap for degraded DSH streaming buffers. */
+  readonly streamBufferMaxChars?: number
 }
 
 type UnknownHandler = (...args: unknown[]) => unknown
@@ -76,8 +80,11 @@ export class DingTalkDshPort implements ChannelPort {
   private readonly handlers = new Map<string, Set<UnknownHandler>>()
   private started = false
   private sequence = 0
+  private readonly streamBufferMaxChars: number
+  private readonly targets = new Map<string, { readonly conversationType: 'single' | 'group'; readonly senderId: string; readonly robotCode?: string; readonly replyTargetId?: string }>()
 
   constructor(private readonly options: DingTalkDshPortOptions) {
+    this.streamBufferMaxChars = Math.max(1, options.streamBufferMaxChars ?? 200_000)
     this.botIdentity = {
       openId: `dingtalk:${options.connectorId}`,
       name: 'DingTalk',
@@ -138,6 +145,7 @@ export class DingTalkDshPort implements ChannelPort {
   }
 
   private normalized(message: DingTalkInboundMessage): NormalizedMessage {
+    const { replyWebhook: _transportOnlyWebhook, ...safeRaw } = message
     return {
       messageId: message.messageId,
       chatId: message.conversationId,
@@ -151,7 +159,7 @@ export class DingTalkDshPort implements ChannelPort {
       mentionAll: false,
       mentionedBot: message.mentionedBot,
       createTime: message.createAt ?? Date.now(),
-      raw: message,
+      raw: safeRaw,
     }
   }
 
@@ -159,6 +167,17 @@ export class DingTalkDshPort implements ChannelPort {
     if (this.started) throw new Error('DingTalk DSH port is already connected')
     await this.options.transport.start(message => {
       if (!this.acceptInbound(message)) return
+      this.targets.set(message.conversationId, {
+        conversationType: message.conversationType,
+        senderId: message.senderId,
+        ...(message.robotCode === undefined ? {} : { robotCode: message.robotCode }),
+        ...(message.replyTargetId === undefined ? {} : { replyTargetId: message.replyTargetId }),
+      })
+      while (this.targets.size > 512) {
+        const oldest = this.targets.keys().next()
+        if (oldest.done === true) break
+        this.targets.delete(oldest.value)
+      }
       this.emit('message', this.normalized(message))
     })
     this.started = true
@@ -166,18 +185,34 @@ export class DingTalkDshPort implements ChannelPort {
 
   async disconnect(): Promise<void> {
     this.started = false
+    this.targets.clear()
     await this.options.transport.stop()
   }
 
-  private targetOf(to: string, options?: SendOptions): { conversationId: string; replyToMessageId?: string } {
+  private targetOf(to: string, options?: SendOptions): DingTalkSendTarget {
+    const target = this.targets.get(to)
     return {
       conversationId: to,
+      ...(target === undefined ? {} : target),
       ...(options?.replyTo === undefined ? {} : { replyToMessageId: options.replyTo }),
     }
   }
 
   async send(to: string, input: SendInput, options?: SendOptions): Promise<SendResult> {
     if (!this.started) throw new Error('DingTalk DSH port is not connected')
+    if ('file' in input) {
+      if (this.options.transport.sendFile === undefined) {
+        throw new Error('DingTalk transport does not support file sending')
+      }
+      const source = input.file.source
+      const bytes = typeof source === 'string' ? await readFile(source) : Buffer.from(source)
+      await this.options.transport.sendFile(this.targetOf(to, options), {
+        fileName: input.file.fileName,
+        bytes,
+      })
+      this.sequence += 1
+      return { messageId: `dingtalk-sent:${String(this.sequence)}` }
+    }
     const { text, markdown } = textOfInput(input)
     await this.options.transport.sendText(this.targetOf(to, options), text, markdown)
     this.sequence += 1
@@ -195,10 +230,25 @@ export class DingTalkDshPort implements ChannelPort {
       throw new Error('DingTalk text connector does not support card streams')
     }
     let buffered = ''
+    const enforceLimit = (next: string): void => {
+      if (next.length > this.streamBufferMaxChars) {
+        throw new DingTalkTransportError(
+          'dingtalk_stream_buffer_limit',
+          `DingTalk stream buffer exceeded ${String(this.streamBufferMaxChars)} characters`,
+          false,
+        )
+      }
+    }
     const controller = {
       messageId: 'dingtalk-stream',
-      async append(chunk: string): Promise<void> { buffered += chunk },
-      async setContent(full: string): Promise<void> { buffered = full },
+      async append(chunk: string): Promise<void> {
+        enforceLimit(buffered + chunk)
+        buffered += chunk
+      },
+      async setContent(full: string): Promise<void> {
+        enforceLimit(full)
+        buffered = full
+      },
     }
     await input.markdown(controller)
     if (buffered.trim() === '') return { messageId: 'dingtalk-stream' }
