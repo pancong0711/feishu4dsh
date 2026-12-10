@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.27.2 (2026-12-10)
+
+**合并发布：SHE 审批接入 + DingTalk 0.26.2/0.26.3 可靠性成果**
+
+- 保留并发布 0.27.0/0.27.1 的 SHE 审批事件、卡片、resolve/cancel、HMAC actor 与
+  SHE 正式 packages 0.1.4 接入；
+- 合并已发布到远端的 DingTalk 0.26.2/0.26.3 成果：入站 spool/ACK、同会话 FIFO、
+  sessionWebhook TTL/重试/分片、OpenAPI 文件发送、md→docx、Node HTTPS + curl 回退；
+- 修复发布快照必须保留远端已有 DingTalk 能力的问题，避免 v0.27 快照回退 0.26.3；
+- 验证：`tsc -b` ✓，Vitest **56 files / 549 tests** ✓。
+- 依赖：`@she/protocol 0.1.3` / `@she/client 0.1.4`。
+
+## 0.27.1 (2026-12-10)
+
+**SHE 正式 packages 0.1.4 接入与审批类型收敛**
+
+- `@she/protocol` 升级到 **0.1.3**、`@she/client` 升级到 **0.1.4**，来源为 SHE
+  正式 Release `v0.1.4-packages.1`；
+- `approval-types.ts` 从自维护 wire schema 收敛为 `@she/protocol` 类型 re-export，
+  仅保留 connector 必需的运行时校验、terminal/status 排序；
+- `approval-client.ts` 从手写 UDS HTTP/HMAC 迁移到 `@she/client` 的
+  `approval()` / `resolveApproval()` / `cancelApproval()` 与 signed actor auth，
+  保留 0600/0400 secret-file fail-closed 边界；
+- 事件泵与卡片直接消费公开 `GatewayApprovalEvent` / canonical fixture；
+- 兼容新版 protocol 的 task event 列表（`approval.resolved` 作为 immediate event，
+  不再被 task fold 当作未知事件）；
+- 验证：`tsc -b` ✓，审批提交树 Vitest **52 files / 520 tests** ✓；
+  当前含未提交 DingTalk 改动的合并工作区为 **56 files / 547 tests**。
+
+## 0.27.0 (2026-12-10)
+
+**SHE 审批事件与飞书审批卡片接入**
+
+- SHE 事件泵新增顶层 `type: "approval"` 事件，消费 `approval.requested/evaluated/
+  resolved/cancelled/expired/reply_failed`，并推进共享 durable cursor；
+- 新增 permission / task_execution 两类飞书审批卡；只展示 canonical once-scope
+  的 approve/reject option，terminal 与提交中禁用按钮，`reply_failed` 明确失败；
+- 新增审批动作客户端：调用 `/v1/approvals/:id/resolve|cancel`，冲突时 GET 最新
+  approval 刷新原卡；支持 `SHE_APPROVAL_ACTOR_SECRET_FILE` HMAC actor 断言并 fail closed；
+- `approvalId → Feishu target/messageId` 映射持久化到
+  `FEISHU4DSH_TASK_STATE_DIR/approvals/`，重启后仍可更新/点击原卡；
+- 事件先到与 message result 先到均支持 target 关联；无关联 target 只记录 warning；
+- 新增审批卡片/客户端/runtime/持久化/ACL/重启恢复回归。
+- 依赖边界：SHE control plane 需提供顶层 `type: "approval"` 事件与
+  `/v1/approvals/:id/resolve|cancel`；当前发布版 `@she/protocol@0.1.2` /
+  `@she/client@0.1.3` 尚未导出 approval 类型，connector 暂以 additive 结构镜像兼容，
+  SHE 发布新包后再收敛为 re-export。
+- 验证：`tsc -b` ✓，审批提交树 Vitest **52 files / 519 tests** ✓；当前含未提交 DingTalk 改动的合并工作区为 **56 files / 546 tests**。
+
 ## 0.26.3 (2026-12-04)
 
 **DingTalk 可靠性、文件发送与回复网络加固**

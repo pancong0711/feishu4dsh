@@ -13,6 +13,12 @@ import { TaskFoldController, type TaskFoldRenderer } from '../src/integrations/s
 
 const target: RenderTarget = { conversation: { id: 'chat-1', kind: 'dm' } }
 const events = GATEWAY_V1_FIXTURES.taskEvents
+const artifactEvent = GATEWAY_V1_FIXTURES.artifactEvent
+const completedEvent = GATEWAY_V1_FIXTURES.completedEvent
+const failedEvent = GATEWAY_V1_FIXTURES.failedEvent
+const interactionEvent = GATEWAY_V1_FIXTURES.interactionEvent
+const approvalEvent = GATEWAY_V1_FIXTURES.approvalEvent
+const approvalResolvedEvent = GATEWAY_V1_FIXTURES.approvalResolvedEvent
 
 function renderer() {
   const statuses: TaskProgressView[] = []
@@ -54,12 +60,12 @@ describe('task fold controller', () => {
     await controller.accept(events[0]!, target)
     await controller.accept(events[1]!, target)
     await controller.accept(events[2]!, target)
-    await controller.accept(events[7]!, target)
+    await controller.accept(artifactEvent!, target)
     expect(output.statuses).toHaveLength(1)
     expect(output.finals).toEqual([])
     expect(output.artifacts).toEqual([])
 
-    await controller.accept(events[8]!, target)
+    await controller.accept(completedEvent!, target)
     await controller.flushStatus('task-fixture-1')
     expect(output.statuses.length).toBeGreaterThanOrEqual(2)
     expect(output.finals).toEqual(['The final answer is streamed through agent.delta(text).'])
@@ -67,7 +73,7 @@ describe('task fold controller', () => {
     expect(output.statuses.at(-1)?.status).toBe('completed')
 
     // Replaying the same events must not send anything again.
-    for (const event of [events[0]!, events[2]!, events[7]!, events[8]!]) {
+    for (const event of [events[0]!, events[2]!, artifactEvent!, completedEvent!]) {
       await controller.accept({ ...event, sequence: event.sequence + 100, eventId: `${event.eventId}-replay` }, target)
     }
     await controller.flushStatus('task-fixture-1')
@@ -86,9 +92,14 @@ describe('task fold controller', () => {
       maxStatusAttempts: 1,
     })
     await controller.accept(events[0]!, target)
-    await controller.accept(events[5]!, target)
-    await controller.accept(events[6]!, target)
-    expect(output.immediate).toEqual(['interaction.requested', 'approval.requested'])
+    await controller.accept(interactionEvent, target)
+    await controller.accept(approvalEvent, target)
+    await controller.accept(approvalResolvedEvent, target)
+    expect(output.immediate).toEqual([
+      'interaction.requested',
+      'approval.requested',
+      'approval.resolved',
+    ])
     await controller.stop()
   })
 
@@ -103,7 +114,7 @@ describe('task fold controller', () => {
     })
     await controller.accept(events[0]!, target)
     await controller.accept({
-      ...events[9]!,
+      ...failedEvent!,
       eventId: 'needs-attention',
       sequence: 2,
       outcome: 'needs_attention',
@@ -146,7 +157,7 @@ describe('task fold controller', () => {
       maxStatusAttempts: 1,
     })
     await controller.accept(events[0]!, target)
-    await controller.accept(events[8]!, target)
+    await controller.accept(completedEvent!, target)
     expect(statusAttempts).toBe(2)
     expect(fallbacks).toBe(1)
     await controller.stop()
@@ -167,7 +178,7 @@ describe('task fold restart idempotency', () => {
         throttleMs: 100_000,
         maxStatusAttempts: 1,
       })
-      for (const event of [events[0]!, events[2]!, events[7]!, events[8]!]) {
+      for (const event of [events[0]!, events[2]!, artifactEvent!, completedEvent!]) {
         await controller1.accept(event, target)
       }
       await controller1.flushStatus('task-fixture-1')
@@ -184,7 +195,7 @@ describe('task fold restart idempotency', () => {
         maxStatusAttempts: 1,
       })
       await controller2.accept({
-        ...events[8]!,
+        ...completedEvent!,
         eventId: 'event-fixture-completed-replay',
         sequence: 20,
       }, target)
@@ -224,7 +235,7 @@ describe('task fold controller without status update capability', () => {
     await controller.accept(events[1]!, target)
     await controller.accept(events[2]!, target)
     expect(statuses).toHaveLength(0)
-    await controller.accept(events[8]!, target)
+    await controller.accept(completedEvent!, target)
     expect(statuses).toHaveLength(1)
     expect(statuses[0]?.status).toBe('completed')
     expect(finals).toHaveLength(1)

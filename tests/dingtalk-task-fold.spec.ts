@@ -127,7 +127,7 @@ describe('DingTalk task progress folding', () => {
       { type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[0]! },
       { type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[1]! },
       { type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[2]! },
-      { type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[8]! },
+      { type: 'task', event: GATEWAY_V1_FIXTURES.completedEvent },
     ]
     const transport = new FakeDingTalkTransport()
     const gateway = new DingTalkSheGateway({

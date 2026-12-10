@@ -203,7 +203,7 @@ describe('SHE integration runtime', () => {
     const completedEvent: GatewayServerEvent = {
       type: 'task',
       event: {
-        ...GATEWAY_V1_FIXTURES.taskEvents[8]!,
+        ...GATEWAY_V1_FIXTURES.completedEvent,
         eventId: 'event-artifact-done',
         cursor: 'evt:3',
         taskId: 'task-artifact',
@@ -276,7 +276,7 @@ describe('SHE integration runtime', () => {
     const completedEvent: GatewayServerEvent = {
       type: 'task',
       event: {
-        ...GATEWAY_V1_FIXTURES.taskEvents[8]!,
+        ...GATEWAY_V1_FIXTURES.completedEvent,
         eventId: 'event-message-artifact-done',
         cursor: 'evt:4',
         taskId: 'task-message',
@@ -399,7 +399,7 @@ describe('SHE integration runtime', () => {
     const completedEvent: GatewayServerEvent = {
       type: 'task',
       event: {
-        ...GATEWAY_V1_FIXTURES.taskEvents[8]!,
+        ...GATEWAY_V1_FIXTURES.completedEvent,
         eventId: 'event-race-completed',
         cursor: 'evt:6',
         taskId: 'task-race',

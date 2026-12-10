@@ -19,6 +19,8 @@ import {
   type RenderTarget,
 } from '@she/protocol'
 import { renderIntent } from './render.js'
+import { approvalCard } from './approval-card.js'
+import type { SheAnyApprovalView } from './approval-types.js'
 import { taskProgressCard } from './task-progress-card.js'
 import type { TaskProgressMode, TaskProgressView } from './task-fold.js'
 
@@ -48,6 +50,12 @@ export interface SheGatewayAdapter {
   start(sink: SheGatewayInboundSink): Promise<void>
   render(target: RenderTarget, intent: RenderIntent): Promise<SheRenderReceipt>
   onTaskEvent?(event: GatewayTaskEvent): Promise<void>
+  /** Render or patch one SHE approval card; absent adapters may text-fallback. */
+  renderApproval?(
+    target: RenderTarget,
+    approval: SheAnyApprovalView,
+    options: SheApprovalRenderOptions,
+  ): Promise<SheRenderReceipt>
   /** True when renderTaskProgress can patch an existing status message. */
   readonly canUpdateTaskProgress?: boolean
   /** Optional platform-specific task status card (Feishu implements this). */
@@ -90,11 +98,21 @@ export type FeishuArtifactReader = (
   signal?: AbortSignal,
 ) => Promise<{ readonly bytes: Uint8Array; readonly contentType?: string }>
 
+/** Stable inputs for one approval card create/patch. */
+export interface SheApprovalRenderOptions {
+  readonly eventId: string
+  readonly sequence: number
+  readonly messageId?: string
+  readonly submitting?: boolean
+  readonly notice?: string
+}
+
 export interface FeishuSheAdapterOptions {
   readonly version: string
   readonly port: FeishuRenderPort
   readonly artifactReader?: FeishuArtifactReader
   readonly onTaskEvent?: (event: GatewayTaskEvent) => Promise<void> | void
+  readonly locale?: 'zh-CN' | 'en-US'
   readonly now?: () => number
 }
 
@@ -176,6 +194,34 @@ export class FeishuSheAdapter implements SheGatewayAdapter {
 
   async onTaskEvent(event: GatewayTaskEvent): Promise<void> {
     await this.options.onTaskEvent?.(event)
+  }
+
+  async renderApproval(
+    target: RenderTarget,
+    approval: SheAnyApprovalView,
+    options: SheApprovalRenderOptions,
+  ): Promise<SheRenderReceipt> {
+    const cardObject = approvalCard(approval, {
+      ...(this.options.locale === undefined ? {} : { locale: this.options.locale }),
+      ...(options.submitting === undefined ? {} : { submitting: options.submitting }),
+      ...(options.notice === undefined ? {} : { notice: options.notice }),
+    })
+    if (options.messageId !== undefined && this.options.port.updateCard !== undefined) {
+      await this.options.port.updateCard(options.messageId, cardObject)
+      return {
+        renderId: `approval:${approval.request.approvalId}`,
+        sequence: options.sequence,
+        deliveredAt: this.now(),
+        messageId: options.messageId,
+      }
+    }
+    const delivered = await this.options.port.sendCard(target, cardObject)
+    return {
+      renderId: `approval:${approval.request.approvalId}`,
+      sequence: options.sequence,
+      deliveredAt: this.now(),
+      ...(delivered?.messageId === undefined ? {} : { messageId: delivered.messageId }),
+    }
   }
 
   async renderTaskProgress(

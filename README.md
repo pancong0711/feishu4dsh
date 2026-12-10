@@ -94,7 +94,7 @@ bash scripts/install-user-services.sh --enable
 | 文件 | 入站 `inbox/`；`send_file` 出站，群聊逐次审批 |
 | 服务信息 | `/info` 只读展示插件版本、传输、工作区与 service/journal 命令 |
 | i18n | `locale: auto` 自动跟随读者语言 |
-| SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；不需要 `/she` |
+| SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；消费 SHE 顶层审批事件并支持权限/任务执行审批卡与 resolve/cancel；不需要 `/she` |
 | 任务进度折叠 | SHE 任务按 taskId 聚合；Feishu 用可更新状态卡，DingTalk 首期用终态文本摘要；最终正文/final artifact 各发送一次 |
 | 多平台选择 | `channel: feishu`（默认）/ `channel: dingtalk`；同一套 connector identity、capability、状态和 DSH/SHE backend |
 | 钉钉文本 | DSH 与 SHE 均可接入 DingTalk Stream Mode；首期文本/Markdown 双向，卡片/文件/审批后续补齐 |
@@ -108,11 +108,16 @@ export FEISHU_APP_ID=cli_xxx
 export FEISHU_APP_SECRET=xxx
 export SHE_CONTROL_SOCKET="${XDG_RUNTIME_DIR:-$HOME/.local/run}/she/control.sock"
 export SHE_TOKEN_FILE="$HOME/.config/she/token"   # 可选，存在时须 0600/0400
+export SHE_APPROVAL_ACTOR_SECRET_FILE="$HOME/.config/she/approval-actor.secret"  # 可选，审批 HMAC
 
 feishu4dsh-gateway
 ```
 
 - 普通文本 → SHE `GatewayMessageEvent`，直接进入 SHE；
+- SHE 顶层 `approval` 事件 → 飞书权限/任务执行审批卡；按钮只提交 canonical once option，
+  点击后按真实 `feishu:<open_id>` actor 调用 resolve/cancel（配置 HMAC 密钥时签名）；
+- 0.27.2 起依赖 SHE 正式 packages `v0.1.4-packages.1`
+  （`@she/protocol 0.1.3` / `@she/client 0.1.4`），审批类型与 signed actor client 均来自公开包；
 - 以 `/` 开头的输入 → 原文作为 `GatewayCommandInvocation` 透传，具体命令由 SHE 定义；
 - 不再使用 `/she` 作为入口；
 - 一个飞书 App 只能运行一个后端，不能同时启动 SHE 内置 gateway 与 feishu4dsh；

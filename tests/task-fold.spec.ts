@@ -23,14 +23,18 @@ function fixture(index: number): GatewayTaskEvent {
   return GATEWAY_V1_FIXTURES.taskEvents[index]!
 }
 
+const artifactEvent = GATEWAY_V1_FIXTURES.artifactEvent
+const completedEvent = GATEWAY_V1_FIXTURES.completedEvent
+const failedEvent = GATEWAY_V1_FIXTURES.failedEvent
+
 describe('task fold reducer', () => {
   it('folds one task into one state and accumulates final text', () => {
     let state = reduceTaskFold(undefined, fixture(0), target, { now: 10 }).state
     state = reduceTaskFold(state, fixture(1), target, { now: 20 }).state
     state = reduceTaskFold(state, fixture(2), target, { now: 30 }).state
     state = reduceTaskFold(state, fixture(3), target, { now: 40 }).state
-    state = reduceTaskFold(state, fixture(7), target, { now: 50 }).state
-    const completed = reduceTaskFold(state, fixture(8), target, { now: 60 })
+    state = reduceTaskFold(state, artifactEvent, target, { now: 50 }).state
+    const completed = reduceTaskFold(state, completedEvent, target, { now: 60 })
 
     expect(completed.state.taskId).toBe('task-fixture-1')
     expect(completed.state.status).toBe('completed')
@@ -80,7 +84,7 @@ describe('task fold reducer', () => {
   it('keeps needs_attention open and continues after clarification progress', () => {
     const accepted = reduceTaskFold(undefined, fixture(0), target).state
     const needs = reduceTaskFold(accepted, {
-      ...fixture(9),
+      ...failedEvent,
       outcome: 'needs_attention',
       terminal: false,
       error: { code: 'internal', message: 'need input', retryable: true },
@@ -89,7 +93,7 @@ describe('task fold reducer', () => {
     const resumed = reduceTaskFold(needs.state, {
       ...fixture(1),
       eventId: 'progress-after-clarify',
-      sequence: 11,
+      sequence: 12,
       stage: 'running',
       label: 'Resumed',
     }, target)
@@ -101,7 +105,7 @@ describe('task fold reducer', () => {
     let state = reduceTaskFold(undefined, fixture(0), target).state
     state = reduceTaskFold(state, fixture(2), target).state
     const failed = reduceTaskFold(state, {
-      ...fixture(9),
+      ...failedEvent,
       outcome: 'cancelled',
       terminal: true,
     }, target)
@@ -109,7 +113,7 @@ describe('task fold reducer', () => {
     expect(failed.finalText).toBe('The final answer is streamed through agent.delta(text).')
     const marked = markFinalTextSent(failed.state)
     expect(reduceTaskFold(marked, {
-      ...fixture(9),
+      ...failedEvent,
       eventId: 'event-cancelled-replay',
       sequence: 11,
     }, target).finalText).toBeUndefined()
@@ -117,13 +121,13 @@ describe('task fold reducer', () => {
 
   it('marks final artifact delivery exactly once', () => {
     const accepted = reduceTaskFold(undefined, fixture(0), target).state
-    const artifact = reduceTaskFold(accepted, fixture(7), target)
+    const artifact = reduceTaskFold(accepted, artifactEvent, target)
     expect(artifact.finalArtifacts).toHaveLength(0)
-    const completed = reduceTaskFold(artifact.state, fixture(8), target)
+    const completed = reduceTaskFold(artifact.state, completedEvent, target)
     expect(completed.finalArtifacts).toHaveLength(1)
     const marked = markArtifactSent(completed.state, completed.finalArtifacts[0]!.artifact)
     const replay = reduceTaskFold(marked, {
-      ...fixture(8),
+      ...completedEvent,
       eventId: 'task-completed-replay',
       sequence: 10,
     }, target)

@@ -10,6 +10,7 @@
  */
 
 import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { SheGateway } from './she-gateway.js'
 import {
@@ -34,6 +35,7 @@ import {
 import type { SheRuntimeStartResult } from '../integrations/she/index.js'
 import { FileSheEventCursorStore } from '../integrations/she/events.js'
 import { FileTaskFoldStore } from '../integrations/she/task-fold.js'
+import { FileSheApprovalCardStore } from '../integrations/she/approval-store.js'
 
 const pluginVersion: string = (createRequire(import.meta.url)('../../package.json') as { version?: string }).version ?? 'unknown'
 
@@ -139,6 +141,7 @@ export async function runSheGateway(
       report,
       cursorStore: new FileSheEventCursorStore(config.cursorFile),
       taskFoldStore: new FileTaskFoldStore(config.taskStateDir),
+      approvalCardStore: new FileSheApprovalCardStore(join(config.taskStateDir, 'approvals')),
     })
 
   let statusServer: RunningConnectorStatusServer | undefined

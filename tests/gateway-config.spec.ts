@@ -18,6 +18,7 @@ describe('standalone SHE gateway config', () => {
       FEISHU_ALLOWED_OPEN_IDS: 'ou_a, ou_b',
       FEISHU_ALLOWED_CHAT_IDS: 'oc_a',
       FEISHU_APPROVERS: 'ou_admin',
+      SHE_APPROVAL_ACTOR_SECRET_FILE: '/home/demo/.config/she/approval-actor.secret',
       FEISHU4DSH_HEALTH_PORT: '9090',
       FEISHU4DSH_MAX_SEND_FILE_BYTES: '1234',
       FEISHU4DSH_PROGRESS_MODE: 'compact',
@@ -38,6 +39,7 @@ describe('standalone SHE gateway config', () => {
       she: {
         enabled: true,
         socketPath: '/run/user/1000/she/control.sock',
+        approvalActorSecretFile: '/home/demo/.config/she/approval-actor.secret',
       },
       healthPort: 9090,
       taskStateDir: '/home/demo/.local/state/feishu4dsh/tasks',
@@ -60,5 +62,7 @@ describe('standalone SHE gateway config', () => {
       .toThrow('FEISHU4DSH_PROGRESS_MODE must be collapse, compact or verbose')
     expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_TASK_STATE_DIR: 'relative/path' }))
       .toThrow('FEISHU4DSH_TASK_STATE_DIR must be an absolute path')
+    expect(() => loadSheGatewayConfig({ ...base, SHE_APPROVAL_ACTOR_SECRET_FILE: 'relative/secret' }))
+      .toThrow('she.approvalActorSecretFile must be an absolute path')
   })
 })

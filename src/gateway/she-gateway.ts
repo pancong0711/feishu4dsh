@@ -20,12 +20,16 @@ import {
   type SheProbeSuccess,
 } from '../integrations/she/client.js'
 import { commandInvocationFromFeishu, type FeishuSheContext } from '../integrations/she/gateway.js'
-import { chatTypeOf, createFeishuSheRenderPort } from '../integrations/she/feishu-port.js'
+import { chatIdOf, chatTypeOf, createFeishuSheRenderPort } from '../integrations/she/feishu-port.js'
 import { parseSheCardInteraction } from '../integrations/she/render.js'
 import {
   FeishuSheAdapter,
   SheIntegrationRuntime,
+  createSheApprovalClient,
+  parseSheApprovalCardAction,
   type FeishuRenderPort,
+  type SheApprovalActionClient,
+  type SheApprovalCardStore,
   type SheEventCursorStore,
   type SheRuntimeClient,
   type SheRuntimeStartResult,
@@ -56,6 +60,8 @@ export interface SheGatewayOptions {
   readonly createClient?: (config: SheGatewayConfig['she']) => Promise<SheRuntimeClient>
   readonly cursorStore?: SheEventCursorStore
   readonly taskFoldStore?: TaskFoldStore
+  readonly approvalCardStore?: SheApprovalCardStore
+  readonly createApprovalClient?: (config: SheGatewayConfig['she']) => SheApprovalActionClient
 }
 
 function maskAccountId(value: string): string {
@@ -188,6 +194,7 @@ export class SheGateway {
     const adapter = new FeishuSheAdapter({
       version: options.version,
       port: renderPort,
+      locale: options.config.feishu.locale,
       artifactReader: async artifact => {
         const client = this.activeClient
         if (client?.downloadArtifact === undefined) {
@@ -197,6 +204,15 @@ export class SheGateway {
       },
     })
     this.adapter = adapter
+    const approvalActions = options.createApprovalClient?.(options.config.she)
+      ?? createSheApprovalClient({
+        socketPath: options.config.she.socketPath,
+        tokenFile: options.config.she.tokenFile,
+        timeoutMs: options.config.she.timeoutMs,
+        ...(options.config.she.approvalActorSecretFile === undefined
+          ? {}
+          : { actorSecretFile: options.config.she.approvalActorSecretFile }),
+      })
     this.runtime = new SheIntegrationRuntime({
       config: options.config.she,
       adapter,
@@ -205,6 +221,8 @@ export class SheGateway {
       ...(options.config.progressHistoryLimit === undefined ? {} : { taskFoldHistoryLimit: options.config.progressHistoryLimit }),
       ...(options.config.progressThrottleMs === undefined ? {} : { taskFoldThrottleMs: options.config.progressThrottleMs }),
       ...(options.taskFoldStore === undefined ? {} : { taskFoldStore: options.taskFoldStore }),
+      ...(options.approvalCardStore === undefined ? {} : { approvalCardStore: options.approvalCardStore }),
+      approvalActions,
       createClient: async config => {
         const client = await createClient(config)
         this.activeClient = client
@@ -426,6 +444,31 @@ export class SheGateway {
     const raw = typeof event.action.option === 'string' && event.action.option !== ''
       ? event.action.option
       : event.action.value
+    const approvalAction = parseSheApprovalCardAction(raw)
+    if (approvalAction !== undefined) {
+      if (!mayApprove(this.core.authorization, event.operator.openId, true)) {
+        this.options.report(`feishu4dsh gateway: approval action denied by ACL for ${event.operator.openId}`)
+        return
+      }
+      const target = await this.runtime.targetForApprovalMessage(approvalAction.approvalId, event.messageId)
+      if (target === undefined || chatIdOf(target) !== event.chatId) {
+        this.options.report(
+          `feishu4dsh gateway: approval action ${approvalAction.approvalId} rejected: message/chat does not match its original target`,
+        )
+        return
+      }
+      const result = await this.runtime.handleFeishuApprovalAction({
+        senderId: event.operator.openId,
+        ...(event.operator.name === undefined ? {} : { senderName: event.operator.name }),
+        chatId: event.chatId,
+        messageId: event.messageId,
+        action: approvalAction,
+      })
+      if (!result.ok) {
+        this.options.report(`feishu4dsh gateway: approval action ${approvalAction.approvalId} failed: ${result.code}: ${result.message}`)
+      }
+      return
+    }
     const interaction = parseSheCardInteraction(raw, formValueOf(event) ?? {})
     if (interaction === undefined) return
     if ((interaction.actionId === 'approve' || interaction.actionId === 'deny')

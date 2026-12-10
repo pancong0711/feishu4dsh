@@ -16,7 +16,14 @@ import { resolveAuthorization } from '../src/acl.js'
 import type { FeishuChannelCore } from '../src/channel/index.js'
 import type { SheGatewayConfig } from '../src/gateway/config.js'
 import { SheGateway } from '../src/gateway/she-gateway.js'
-import type { SheRuntimeClient } from '../src/integrations/she/index.js'
+import {
+  MemorySheApprovalCardStore,
+  type SheApprovalActionClient,
+  type SheApprovalCardStore,
+  type SheRuntimeClient,
+  type SheServerEvent,
+} from '../src/integrations/she/index.js'
+import { permissionApproval, approvalEvent } from './she-approval-fixtures.js'
 
 interface SentRecord {
   readonly to: string
@@ -76,6 +83,8 @@ function fakeClient() {
   const messages: GatewayMessageEvent[] = []
   const commands: string[] = []
   const interactions: GatewayInteractionResponse[] = []
+  const pendingEvents: SheServerEvent[] = []
+  let wake: (() => void) | undefined
   let closed = false
   const client: SheRuntimeClient = {
     health: async () => health(),
@@ -102,11 +111,21 @@ function fakeClient() {
         commandResult: { renderIntents: [GATEWAY_V1_FIXTURES.renderIntents[0]!] },
       }
     },
-    async *events(options): AsyncIterable<GatewayServerEvent> {
-      await new Promise<void>(resolve => {
-        if (options.signal?.aborted) resolve()
-        else options.signal?.addEventListener('abort', () => resolve(), { once: true })
-      })
+    async *events(options): AsyncIterable<SheServerEvent> {
+      while (!options.signal?.aborted) {
+        const next = pendingEvents.shift()
+        if (next !== undefined) {
+          yield next
+          continue
+        }
+        await new Promise<void>(resolve => {
+          wake = resolve
+          if (options.signal?.aborted) resolve()
+          else options.signal?.addEventListener('abort', () => resolve(), { once: true })
+          setTimeout(resolve, 5)
+        })
+        wake = undefined
+      }
     },
     snapshot: async (): Promise<GatewaySnapshot> => GATEWAY_V1_FIXTURES.snapshot,
     downloadArtifact: async () => ({ bytes: Buffer.from('report') }),
@@ -117,6 +136,10 @@ function fakeClient() {
     messages,
     commands,
     interactions,
+    enqueue(event: SheServerEvent) {
+      pendingEvents.push(event)
+      wake?.()
+    },
     get closed() { return closed },
   }
 }
@@ -176,11 +199,22 @@ async function waitFor(check: () => boolean, timeoutMs = 1_000): Promise<void> {
   }
 }
 
-function gatewayFor(client: SheRuntimeClient) {
+function gatewayFor(
+  client: SheRuntimeClient,
+  options: {
+    readonly approvalActions?: SheApprovalActionClient
+    readonly approvers?: readonly string[]
+    readonly approvalCardStore?: SheApprovalCardStore
+  } = {},
+) {
   const feishu = new FakeFeishuPort()
   const core = {
     port: feishu as unknown as FeishuPort,
-    authorization: resolveAuthorization({ senderAllowlist: [], groupAllowlist: [], approvers: [] }),
+    authorization: resolveAuthorization({
+      senderAllowlist: [],
+      groupAllowlist: [],
+      approvers: options.approvers ?? [],
+    }),
   } satisfies FeishuChannelCore
   const gateway = new SheGateway({
     config: config(),
@@ -188,6 +222,8 @@ function gatewayFor(client: SheRuntimeClient) {
     report: () => undefined,
     core,
     createClient: async () => client,
+    ...(options.approvalActions === undefined ? {} : { createApprovalClient: () => options.approvalActions as SheApprovalActionClient }),
+    ...(options.approvalCardStore === undefined ? {} : { approvalCardStore: options.approvalCardStore }),
   })
   return { feishu, gateway }
 }
@@ -255,6 +291,197 @@ describe('standalone feishu4dsh → SHE gateway', () => {
       values: { notes: 'hello' },
       conversation: { id: 'oc_chat', kind: 'group' },
     })
+    await gateway.stop()
+  })
+
+  it('routes canonical approval clicks to the SHE approval API and rejects foreign chats', async () => {
+    const she = fakeClient()
+    const resolved: Array<{ approvalId: string; optionId?: string; actorId: string }> = []
+    const approvalActions: SheApprovalActionClient = {
+      getApproval: async () => permissionApproval,
+      resolveApproval: async (approvalId, input, actor) => {
+        resolved.push({
+          approvalId,
+          ...(input.optionId === undefined ? {} : { optionId: input.optionId }),
+          actorId: actor.id,
+        })
+        return {
+          ...permissionApproval,
+          status: 'approved',
+          resolution: {
+            approvalId,
+            decision: input.decision,
+            optionId: input.optionId ?? '',
+            resolvedBy: { kind: 'user', id: actor.id },
+            resolvedAt: 9,
+          },
+        }
+      },
+      cancelApproval: async () => ({ ...permissionApproval, status: 'cancelled' }),
+    }
+    const { feishu, gateway } = gatewayFor(she.client, { approvalActions })
+    await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    feishu.emit('message', message('run this'))
+    await waitFor(() => she.messages.length === 1)
+    she.enqueue({
+      type: 'approval',
+      event: approvalEvent({
+        ...permissionApproval,
+        request: {
+          ...permissionApproval.request,
+          context: { taskId: 'task-message', topicId: 'topic-message' },
+        },
+      }),
+    })
+    await waitFor(() => feishu.sent.some(record => record.input.card !== undefined))
+    const cardRecord = feishu.sent.find(record => record.input.card !== undefined)
+    const cardMessageId = `msg-${String(feishu.sent.indexOf(cardRecord!) + 1)}`
+
+    feishu.emit('cardAction', {
+      messageId: cardMessageId,
+      chatId: 'oc_chat',
+      operator: { openId: 'ou_admin', name: 'Admin' },
+      action: {
+        value: {
+          kind: 'she-approval',
+          approvalId: permissionApproval.request.approvalId,
+          decision: 'approve',
+          optionId: 'allow-once',
+        },
+        tag: 'button',
+      },
+    })
+    await waitFor(() => resolved.length === 1)
+    expect(resolved).toEqual([{
+      approvalId: 'approval-permission-1',
+      optionId: 'allow-once',
+      actorId: 'feishu:ou_admin',
+    }])
+
+    feishu.emit('cardAction', {
+      messageId: cardMessageId,
+      chatId: 'oc_other_chat',
+      operator: { openId: 'ou_admin', name: 'Admin' },
+      action: {
+        value: {
+          kind: 'she-approval',
+          approvalId: permissionApproval.request.approvalId,
+          decision: 'approve',
+          optionId: 'allow-once',
+        },
+        tag: 'button',
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(resolved).toHaveLength(1)
+    await gateway.stop()
+  })
+
+  it('restores the approval card target and message mapping after a connector restart', async () => {
+    const store = new MemorySheApprovalCardStore()
+    const resolved: string[] = []
+    const approvalActions: SheApprovalActionClient = {
+      getApproval: async () => permissionApproval,
+      resolveApproval: async (approvalId, input, actor) => {
+        resolved.push(`${approvalId}:${input.optionId ?? ''}:${actor.id}`)
+        return {
+          ...permissionApproval,
+          status: 'approved',
+          resolution: {
+            approvalId,
+            decision: 'approve',
+            optionId: input.optionId ?? '',
+            resolvedBy: { kind: 'user', id: actor.id },
+            resolvedAt: 10,
+          },
+        }
+      },
+      cancelApproval: async () => permissionApproval,
+    }
+    const firstShe = fakeClient()
+    const first = gatewayFor(firstShe.client, { approvalActions, approvalCardStore: store })
+    await expect(first.gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    first.feishu.emit('message', message('run this'))
+    await waitFor(() => firstShe.messages.length === 1)
+    firstShe.enqueue({
+      type: 'approval',
+      event: approvalEvent({
+        ...permissionApproval,
+        request: {
+          ...permissionApproval.request,
+          context: { taskId: 'task-message', topicId: 'topic-message' },
+        },
+      }),
+    })
+    await waitFor(() => first.feishu.sent.some(record => record.input.card !== undefined))
+    await first.gateway.stop()
+
+    const secondShe = fakeClient()
+    const second = gatewayFor(secondShe.client, { approvalActions, approvalCardStore: store })
+    await expect(second.gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    second.feishu.emit('cardAction', {
+      messageId: 'msg-1',
+      chatId: 'oc_chat',
+      operator: { openId: 'ou_admin', name: 'Admin' },
+      action: {
+        value: {
+          kind: 'she-approval',
+          approvalId: permissionApproval.request.approvalId,
+          decision: 'approve',
+          optionId: 'allow-once',
+        },
+        tag: 'button',
+      },
+    })
+    await waitFor(() => resolved.length === 1)
+    expect(resolved).toEqual(['approval-permission-1:allow-once:feishu:ou_admin'])
+    await second.gateway.stop()
+  })
+
+  it('honours the configured approver allowlist for approval card clicks', async () => {
+    const she = fakeClient()
+    let calls = 0
+    const approvalActions: SheApprovalActionClient = {
+      getApproval: async () => permissionApproval,
+      resolveApproval: async () => {
+        calls += 1
+        return permissionApproval
+      },
+      cancelApproval: async () => permissionApproval,
+    }
+    const { feishu, gateway } = gatewayFor(she.client, { approvalActions, approvers: ['ou_owner'] })
+    await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    feishu.emit('message', message('run this'))
+    await waitFor(() => she.messages.length === 1)
+    she.enqueue({
+      type: 'approval',
+      event: approvalEvent({
+        ...permissionApproval,
+        request: {
+          ...permissionApproval.request,
+          context: { taskId: 'task-message', topicId: 'topic-message' },
+        },
+      }),
+    })
+    await waitFor(() => feishu.sent.some(record => record.input.card !== undefined))
+    const cardRecord = feishu.sent.find(record => record.input.card !== undefined)
+    const cardMessageId = `msg-${String(feishu.sent.indexOf(cardRecord!) + 1)}`
+    feishu.emit('cardAction', {
+      messageId: cardMessageId,
+      chatId: 'oc_chat',
+      operator: { openId: 'ou_not_owner', name: 'Not Owner' },
+      action: {
+        value: {
+          kind: 'she-approval',
+          approvalId: permissionApproval.request.approvalId,
+          decision: 'approve',
+          optionId: 'allow-once',
+        },
+        tag: 'button',
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(calls).toBe(0)
     await gateway.stop()
   })
 

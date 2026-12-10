@@ -331,6 +331,12 @@ export function renderTaskEvent(event: GatewayTaskEvent): RenderIntent | undefin
         title: event.title,
         ...(event.body === undefined ? {} : { body: event.body }),
       }
+    case 'approval.resolved':
+      return {
+        kind: 'text',
+        ...base,
+        text: `SHE approval ${event.approvalId}: ${event.decision}`,
+      }
     case 'interaction.requested':
       return {
         kind: 'form',

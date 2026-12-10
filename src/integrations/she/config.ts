@@ -27,6 +27,11 @@ export interface SheIntegrationConfigInput {
   readonly tokenFile?: string
   /** Per-request timeout in milliseconds. */
   readonly timeoutMs?: number
+  /**
+   * Optional 0600 HMAC secret shared with SHE for signed approval actors.
+   * Omitted keeps the control plane's explicit-principal compatibility mode.
+   */
+  readonly approvalActorSecretFile?: string
 }
 
 /** Fully resolved integration config. */
@@ -35,6 +40,7 @@ export interface SheIntegrationConfig {
   readonly socketPath: string
   readonly tokenFile: string
   readonly timeoutMs: number
+  readonly approvalActorSecretFile?: string
 }
 
 export class SheConfigError extends Error {
@@ -113,5 +119,17 @@ export function resolveSheIntegrationConfig(
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
     throw new SheConfigError('she.timeoutMs must be a positive integer')
   }
-  return { enabled, socketPath, tokenFile, timeoutMs }
+  const approvalActorSecretFile = input.approvalActorSecretFile?.trim()
+  if (approvalActorSecretFile !== undefined && approvalActorSecretFile !== '') {
+    requireAbsolute('she.approvalActorSecretFile', approvalActorSecretFile)
+  }
+  return {
+    enabled,
+    socketPath,
+    tokenFile,
+    timeoutMs,
+    ...(approvalActorSecretFile === undefined || approvalActorSecretFile === ''
+      ? {}
+      : { approvalActorSecretFile }),
+  }
 }

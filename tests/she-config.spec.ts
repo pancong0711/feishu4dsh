@@ -39,9 +39,17 @@ describe('SHE integration config', () => {
       socketPath: '/tmp/custom.sock',
       tokenFile: '/tmp/custom.token',
       timeoutMs: 1_500,
-    })).toMatchObject({ enabled: true, socketPath: '/tmp/custom.sock', timeoutMs: 1_500 })
+      approvalActorSecretFile: '/tmp/approval-actor.secret',
+    })).toMatchObject({
+      enabled: true,
+      socketPath: '/tmp/custom.sock',
+      timeoutMs: 1_500,
+      approvalActorSecretFile: '/tmp/approval-actor.secret',
+    })
     expect(() => resolveSheIntegrationConfig({ socketPath: 'relative.sock' })).toThrow(SheConfigError)
     expect(() => resolveSheIntegrationConfig({ tokenFile: 'relative.token' })).toThrow(SheConfigError)
+    expect(() => resolveSheIntegrationConfig({ approvalActorSecretFile: 'relative.secret' }))
+      .toThrow(SheConfigError)
     expect(() => resolveSheIntegrationConfig({ timeoutMs: 0 })).toThrow(SheConfigError)
     expect(resolveSheCursorFile('/var/lib/feishu4dsh/cursor')).toBe('/var/lib/feishu4dsh/cursor')
     expect(() => resolveSheCursorFile('relative/cursor')).toThrow(SheConfigError)

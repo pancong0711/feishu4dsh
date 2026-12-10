@@ -112,10 +112,10 @@ describe('SHE task progress folding runtime', () => {
       { type: 'task', event: fixtures[1]! },
       { type: 'task', event: fixtures[2]! },
       { type: 'task', event: fixtures[3]! },
-      { type: 'task', event: fixtures[7]! },
-      { type: 'task', event: fixtures[8]! },
+      { type: 'task', event: GATEWAY_V1_FIXTURES.artifactEvent },
+      { type: 'task', event: GATEWAY_V1_FIXTURES.completedEvent },
       // Replay one event with the same id; fold state must ignore it.
-      { type: 'task', event: fixtures[8]! },
+      { type: 'task', event: GATEWAY_V1_FIXTURES.completedEvent },
     ]
     const output = renderPort()
     const adapter = new FeishuSheAdapter({
@@ -148,10 +148,9 @@ describe('SHE task progress folding runtime', () => {
   })
 
   it('renders approval requests immediately without folding them into the status card', async () => {
-    const fixtures = GATEWAY_V1_FIXTURES.taskEvents
     const events: GatewayServerEvent[] = [
-      { type: 'task', event: fixtures[0]! },
-      { type: 'task', event: fixtures[6]! },
+      { type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[0]! },
+      { type: 'task', event: GATEWAY_V1_FIXTURES.approvalEvent },
     ]
     const output = renderPort()
     const runtime = new SheIntegrationRuntime({
@@ -175,7 +174,7 @@ describe('SHE task progress folding runtime', () => {
     })
     await waitFor(() => output.state.cards.length >= 2)
     const serialized = JSON.stringify(output.state.cards)
-    expect(serialized).toContain('Approve file write')
+    expect(serialized).toContain('Allow a network request from worker-1')
     await runtime.stop()
   })
 })

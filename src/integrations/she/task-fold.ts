@@ -227,7 +227,7 @@ export function reduceTaskFold(
     seenEventIds,
   }
 
-  if (event.type === 'approval.requested' || event.type === 'interaction.requested') {
+  if (event.type === 'approval.requested' || event.type === 'approval.resolved' || event.type === 'interaction.requested') {
     return {
       changed: true,
       state: base,

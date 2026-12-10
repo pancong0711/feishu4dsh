@@ -10,16 +10,20 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type {
-  GatewayServerEvent,
   GatewaySnapshot,
   GatewayTaskEvent,
   RenderIntent,
   RenderTarget,
 } from '@she/protocol'
+import {
+  isSheApprovalServerEvent,
+  type SheGatewayApprovalEvent,
+  type SheServerEvent,
+} from './approval-types.js'
 
 /** Minimal client surface required by the event pump. */
 export interface SheEventSource {
-  events(options: { readonly cursor?: string; readonly signal?: AbortSignal }): AsyncIterable<GatewayServerEvent>
+  events(options: { readonly cursor?: string; readonly signal?: AbortSignal }): AsyncIterable<SheServerEvent>
   snapshot(signal?: AbortSignal): Promise<GatewaySnapshot>
 }
 
@@ -72,6 +76,8 @@ export class MemorySheEventCursorStore implements SheEventCursorStore {
 export interface SheEventSink {
   render(target: RenderTarget, intent: RenderIntent): Promise<void> | void
   task?(event: GatewayTaskEvent): Promise<void> | void
+  /** Additive top-level SHE approval stream; never folded into task events. */
+  approval?(event: SheGatewayApprovalEvent): Promise<void> | void
   snapshot?(snapshot: GatewaySnapshot): Promise<void> | void
   heartbeat?(at: number): Promise<void> | void
   error?(error: unknown): Promise<void> | void
@@ -129,9 +135,13 @@ class RecentKeys {
   }
 }
 
-function eventKey(event: GatewayServerEvent): string | undefined {
+function eventKey(event: SheServerEvent): string | undefined {
   if (event.type === 'task') return `task:${event.event.eventId}`
   if (event.type === 'render') return `render:${event.render.renderId}:${String(event.render.sequence)}`
+  if (event.type === 'approval') {
+    const id = (event.event as { readonly eventId?: unknown } | undefined)?.eventId
+    return typeof id === 'string' ? `approval:${id}` : undefined
+  }
   return undefined
 }
 
@@ -171,6 +181,16 @@ export async function pumpSheEvents(options: SheEventPumpOptions): Promise<void>
           await cursorStore?.write(cursor)
         } else if (event.type === 'render') {
           await sink.render(event.target, event.render)
+        } else if (event.type === 'approval') {
+          const approvalEvent = isSheApprovalServerEvent(event) ? event.event : undefined
+          if (approvalEvent !== undefined) {
+            await sink.approval?.(approvalEvent)
+            // Approval events share the durable stream cursor. Advancing it
+            // prevents a replayed requested/evaluated event from recreating a
+            // card after a connector restart.
+            cursor = approvalEvent.cursor
+            await cursorStore?.write(cursor)
+          }
         } else if (event.type === 'heartbeat') {
           await sink.heartbeat?.(event.at)
         }

@@ -13,6 +13,7 @@ import {
   MemorySheEventCursorStore,
   pumpSheEvents,
   type SheEventSource,
+  type SheServerEvent,
 } from '../src/integrations/she/index.js'
 
 function taskEvent(eventId: string, cursor: string): GatewayServerEvent {
@@ -60,6 +61,45 @@ describe('SHE event pump', () => {
     })
     expect(seen).toEqual(['event-1', 'event-2'])
     expect(cursorStore.read()).toBe('evt:2')
+  })
+
+  it('delivers approval events and advances their shared durable cursor', async () => {
+    const controller = new AbortController()
+    const [first, taskExecution, resolved, replyFailed] = GATEWAY_V1_FIXTURES.gatewayApprovalServerEvents
+    expect(first).toBeDefined()
+    expect(taskExecution).toBeDefined()
+    expect(resolved).toBeDefined()
+    expect(replyFailed).toBeDefined()
+    const client: SheEventSource = {
+      async *events(): AsyncIterable<SheServerEvent> {
+        yield first!
+        yield first!
+        yield resolved!
+        yield replyFailed!
+      },
+      snapshot: async (): Promise<GatewaySnapshot> => GATEWAY_V1_FIXTURES.snapshot,
+    }
+    const cursorStore = new MemorySheEventCursorStore()
+    const seen: string[] = []
+    await pumpSheEvents({
+      client,
+      cursorStore,
+      signal: controller.signal,
+      sleep: async () => undefined,
+      sink: {
+        render: () => undefined,
+        approval: event => {
+          seen.push(event.eventId)
+          if (event.eventId === replyFailed!.event.eventId) controller.abort()
+        },
+      },
+    })
+    expect(seen).toEqual([
+      first!.event.eventId,
+      resolved!.event.eventId,
+      replyFailed!.event.eventId,
+    ])
+    expect(cursorStore.read()).toBe(replyFailed!.event.cursor)
   })
 
   it('recovers from cursor_expired through a snapshot', async () => {

@@ -79,6 +79,7 @@ export type {
   FeishuSheAdapterOptions,
   SheGatewayAdapter,
   SheGatewayInboundSink,
+  SheApprovalRenderOptions,
   SheRenderReceipt,
 } from './adapter.js'
 
@@ -102,4 +103,71 @@ export type {
   SheRuntimeStartResult,
   SheRuntimeStartSuccess,
   SheRuntimeState,
+  FeishuSheApprovalActionInput,
+  SheApprovalActionResult,
 } from './runtime.js'
+
+export {
+  approvalCanCancel,
+  actionableApprovalOptions,
+  approvalCard,
+  parseSheApprovalCardAction,
+} from './approval-card.js'
+export type {
+  SheApprovalCardAction,
+  SheApprovalCardOptions,
+} from './approval-card.js'
+
+export {
+  SheApprovalApiError,
+  createSheApprovalClient,
+  feishuApprovalActor,
+} from './approval-client.js'
+export type {
+  CancelSheApprovalInput,
+  ResolveSheApprovalInput,
+  SheApprovalActionClient,
+  SheApprovalActor,
+  SheApprovalApiErrorCode,
+  SheApprovalClientOptions,
+} from './approval-client.js'
+
+export {
+  FileSheApprovalCardStore,
+  MemorySheApprovalCardStore,
+} from './approval-store.js'
+export type {
+  SheApprovalCardRecord,
+  SheApprovalCardStore,
+} from './approval-store.js'
+
+export {
+  approvalStatusRank,
+  isSheAnyApprovalView,
+  isSheApprovalServerEvent,
+  isSheApprovalTerminal,
+} from './approval-types.js'
+export type {
+  SheAnyApprovalView,
+  SheApprovalContextView,
+  SheApprovalDecision,
+  SheApprovalKind,
+  SheApprovalOptionEffect,
+  SheApprovalOptionScope,
+  SheApprovalOptionView,
+  SheApprovalPolicyEvaluationView,
+  SheApprovalPrincipalView,
+  SheApprovalResolutionView,
+  SheApprovalRisk,
+  SheApprovalStatus,
+  SheApprovalView,
+  SheGatewayApprovalEvent,
+  SheGatewayApprovalEventType,
+  ShePermissionActionKind,
+  ShePermissionActionView,
+  ShePermissionApprovalPayloadView,
+  ShePermissionApprovalView,
+  SheServerEvent,
+  SheTaskExecutionApprovalPayloadView,
+  SheTaskExecutionApprovalView,
+} from './approval-types.js'

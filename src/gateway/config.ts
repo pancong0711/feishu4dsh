@@ -151,6 +151,9 @@ export function loadSheGatewayConfig(
     ...(valueOf(env, 'SHE_CONTROL_SOCKET') === undefined ? {} : { socketPath: valueOf(env, 'SHE_CONTROL_SOCKET') as string }),
     ...(valueOf(env, 'SHE_TOKEN_FILE') === undefined ? {} : { tokenFile: valueOf(env, 'SHE_TOKEN_FILE') as string }),
     timeoutMs: positiveInteger(env, 'SHE_TIMEOUT_MS', 30_000, 1),
+    ...(valueOf(env, 'SHE_APPROVAL_ACTOR_SECRET_FILE') === undefined
+      ? {}
+      : { approvalActorSecretFile: valueOf(env, 'SHE_APPROVAL_ACTOR_SECRET_FILE') as string }),
   })
   const healthPort = valueOf(env, 'FEISHU4DSH_HEALTH_PORT') === undefined
     ? undefined
@@ -266,6 +269,7 @@ export function safeGatewayConfigSummary(
       socketPath: config.she.socketPath,
       tokenFile: config.she.tokenFile,
       timeoutMs: config.she.timeoutMs,
+      approvalActorSecretConfigured: config.she.approvalActorSecretFile !== undefined,
     },
     progressMode: config.progressMode ?? 'collapse',
     progressHistoryLimit: config.progressHistoryLimit ?? 50,
