@@ -2,8 +2,8 @@
   "schema": 1,
   "connector": {
     "name": "feishu4dsh",
-    "version": "0.27.2",
-    "releaseTag": "connector-v0.27.2",
+    "version": "0.27.3",
+    "releaseTag": "connector-v0.27.3",
     "gatewayProtocol": "gateway.v1",
     "node": "^22.19.0 || >=24.0.0"
   },
@@ -37,12 +37,21 @@
   },
   "matrix": [
     {
+      "connector": "0.27.3",
+      "sheClient": "0.1.4",
+      "sheProtocol": "0.1.3",
+      "gatewayProtocol": "gateway.v1",
+      "shePackagesRelease": "v0.1.4-packages.1",
+      "status": "current",
+      "packaging": "lib-included; basename-only-checksums"
+    },
+    {
       "connector": "0.27.2",
       "sheClient": "0.1.4",
       "sheProtocol": "0.1.3",
       "gatewayProtocol": "gateway.v1",
       "shePackagesRelease": "v0.1.4-packages.1",
-      "status": "current"
+      "status": "withdrawn-bad-tarball"
     },
     {
       "connector": "0.27.0",
