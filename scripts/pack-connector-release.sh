@@ -4,7 +4,8 @@
 # Usage: bash scripts/pack-connector-release.sh [output-dir]
 # Default output: ./release-artifacts/<version>
 set -euo pipefail
-cd "$(dirname "$0")/.."
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
 
 VERSION="$(node -p "require('./package.json').version")"
 OUT="${1:-$PWD/release-artifacts/$VERSION}"
@@ -30,7 +31,7 @@ TARBALL="$OUT/feishu4dsh-$VERSION.tgz"
 (
   cd "$OUT"
   sha256sum "feishu4dsh-$VERSION.tgz" > "SHA256SUMS-feishu4dsh-$VERSION.txt"
-  cp compatibility.json "compatibility-$VERSION.json"
+  cp "$ROOT/compatibility.json" "compatibility-$VERSION.json"
 )
 
 echo "✅ release artifacts ready: $OUT"
