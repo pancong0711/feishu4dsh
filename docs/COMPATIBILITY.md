@@ -20,7 +20,7 @@ companion 版本号绑定。连接器只通过公开的 `@she/protocol`、`@she/
 `compatibility.json` 与 `SHA256SUMS-feishu4dsh-<version>.txt`。
 
 发布包必须由 `scripts/pack-connector-release.sh` 生成：先 `tsc -b` 产出 `lib/`，再
-`npm pack`；`SHA256SUMS` 只允许写 tarball basename，禁止写入 `/tmp/...` 等宿主
+`npm pack`；`SHA256SUMS` 只允许写 tarball basename，禁止写入宿主
 临时绝对路径。
 
 ## 2. 兼容矩阵
