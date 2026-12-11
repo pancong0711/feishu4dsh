@@ -116,7 +116,7 @@ feishu4dsh-gateway
 - 普通文本 → SHE `GatewayMessageEvent`，直接进入 SHE；
 - SHE 顶层 `approval` 事件 → 飞书权限/任务执行审批卡；按钮只提交 canonical once option，
   点击后按真实 `feishu:<open_id>` actor 调用 resolve/cancel（配置 HMAC 密钥时签名）；
-- 0.27.2 起依赖 SHE 正式 packages `v0.1.4-packages.1`
+- 0.27.3 起依赖 SHE 正式 packages `v0.1.4-packages.1`
   （`@she/protocol 0.1.3` / `@she/client 0.1.4`），审批类型与 signed actor client 均来自公开包；
 - 以 `/` 开头的输入 → 原文作为 `GatewayCommandInvocation` 透传，具体命令由 SHE 定义；
 - 不再使用 `/she` 作为入口；

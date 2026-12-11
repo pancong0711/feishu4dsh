@@ -1,0 +1,16 @@
+# npm publish surface: lib/ is intentionally included; exclude dev/runtime residue.
+node_modules/
+publish/
+archive/
+.subagent/
+.feishu4dsh/
+coverage/
+.tmp/
+.tmp-*
+*.tsbuildinfo
+.env
+.env.*
+*.log
+*.bundle
+.worktrees/
+.pnpm-store/

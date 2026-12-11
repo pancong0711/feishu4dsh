@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.27.3 (2026-12-11)
+
+**修复 connector release 打包缺陷**
+
+- 修复发布 tarball 缺少 `lib/`：新增 `.npmignore`，避免 `.gitignore` 中的 `lib/`
+  规则被 npm 继承；新增 `scripts/pack-connector-release.sh`，强制先构建再打包；
+- 修复 checksum 文件使用临时绝对路径：`SHA256SUMS-feishu4dsh-0.27.3.txt` 只记录
+  `feishu4dsh-0.27.3.tgz` basename；
+- 发布包校验：必须存在 `lib/index.js`、`lib/gateway/main.js`、`lib/platforms/dingtalk/main.js`；
+- 撤回 `0.27.2` release asset，使用 `connector-v0.27.3` 替代；
+- 验证：`tsc -b` ✓，Vitest **57 files / 552 tests** ✓，tarball 内 `lib/` 文件数与入口校验 ✓。
+
 ## 0.27.2 (2026-12-10)
 
 **合并发布：SHE 审批接入 + DingTalk 0.26.2/0.26.3 可靠性成果**
@@ -9,7 +21,7 @@
 - 合并已发布到远端的 DingTalk 0.26.2/0.26.3 成果：入站 spool/ACK、同会话 FIFO、
   sessionWebhook TTL/重试/分片、OpenAPI 文件发送、md→docx、Node HTTPS + curl 回退；
 - 修复发布快照必须保留远端已有 DingTalk 能力的问题，避免 v0.27 快照回退 0.26.3；
-- 验证：`tsc -b` ✓，Vitest **57 files / 551 tests** ✓。
+- 验证：`tsc -b` ✓，Vitest **57 files / 552 tests** ✓。
 - 依赖：`@she/protocol 0.1.3` / `@she/client 0.1.4`；新增 `compatibility.json`、
   `docs/COMPATIBILITY.md` 与独立 connector release tag `connector-v0.27.2`。
 

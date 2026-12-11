@@ -1,7 +1,7 @@
 {
   "name": "feishu4dsh",
   "description": "Feishu/Lark and DingTalk channel gateway for DeepSeek Harness and the SHE control plane: platform connectors drive dsh agents or connect directly to SHE gateway.v1",
-  "version": "0.27.2",
+  "version": "0.27.3",
   "type": "module",
   "keywords": [
     "dsh",
