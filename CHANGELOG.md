@@ -9,8 +9,9 @@
 - 合并已发布到远端的 DingTalk 0.26.2/0.26.3 成果：入站 spool/ACK、同会话 FIFO、
   sessionWebhook TTL/重试/分片、OpenAPI 文件发送、md→docx、Node HTTPS + curl 回退；
 - 修复发布快照必须保留远端已有 DingTalk 能力的问题，避免 v0.27 快照回退 0.26.3；
-- 验证：`tsc -b` ✓，Vitest **56 files / 549 tests** ✓。
-- 依赖：`@she/protocol 0.1.3` / `@she/client 0.1.4`。
+- 验证：`tsc -b` ✓，Vitest **57 files / 551 tests** ✓。
+- 依赖：`@she/protocol 0.1.3` / `@she/client 0.1.4`；新增 `compatibility.json`、
+  `docs/COMPATIBILITY.md` 与独立 connector release tag `connector-v0.27.2`。
 
 ## 0.27.1 (2026-12-10)
 

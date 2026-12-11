@@ -17,7 +17,7 @@
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
-| 0.27.2 | 2026-12-10 | **合并发布**：SHE 审批接入 + SHE packages 0.1.4 + DingTalk 0.26.2/0.26.3 可靠性/文件发送/网络加固；发布快照不回退远端已有能力；56 files / 549 tests |
+| 0.27.2 | 2026-12-10 | **合并发布**：SHE 审批接入 + SHE packages 0.1.4 + DingTalk 0.26.2/0.26.3 可靠性/文件发送/网络加固；发布快照不回退远端已有能力；57 files / 551 tests |
 | 0.27.1 | 2026-12-10 | **SHE 正式 packages 0.1.4**：protocol 0.1.3 / client 0.1.4；approval 类型收敛为公开 re-export，approval client 迁移到官方 signed actor API；task-level approval.resolved 作为 immediate event；审批提交树 52 files / 520 tests |
 | 0.27.0 | 2026-12-10 | **SHE 审批事件与飞书审批卡片**：消费顶层 approval 流、permission/task_execution 卡、canonical once 按钮、resolve/cancel + HMAC actor、冲突刷新、持久化卡片映射与重启恢复；审批提交树 52 files / 519 tests |
 | 0.26.3 | 2026-12-04 | **DingTalk 可靠性与文件发送**：入站 spool/ACK、会话 FIFO、webhook TTL/重试/分片、OpenAPI 文件发送与 md→docx、Node HTTPS + curl 回复回退；52 files / 529 tests |

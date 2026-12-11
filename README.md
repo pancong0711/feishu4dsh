@@ -195,6 +195,7 @@ pnpm build
 - [配置](docs/CONFIG.md)
 - [飞书应用设置](docs/FEISHU-SETUP.md)
 - [故障排查](docs/TROUBLESHOOTING.md)
+- [SHE 兼容矩阵](docs/COMPATIBILITY.md)
 - [发布流程](docs/PUBLISHING.md)
 - [文档索引](docs/README.md)
 
