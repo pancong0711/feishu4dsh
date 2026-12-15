@@ -94,58 +94,76 @@ SHE 侧本轮变更（sandbox 内 dsh `0.2.2-rc.5 → 0.3.0-rc.2`、下线 `dsh-
 ## 6. 验证边界
 
 - `tsc -b`：通过；
-- Vitest：**57 files / 579 tests**（0.27.3 发布基线为 552；R58/R79/R80 共新增 26 条 0.3 契约、流式、模型与代际门禁回归）；
+- Vitest：**57 files / 579 tests**（0.27.3 发布基线为 552；R58–R81 累计新增 26 条 0.3 契约、流式、模型与门禁回归）；
+- **boot 级门禁**：`bash scripts/boot-smoke.sh`（用已安装宿主自身的 `composeEntries` 复现真实组合，断言无抛错的代际表达式、无可挂载的 `list_agents` 行、`not found` 类告警 ≤1）；已并入 `publish-snapshot.sh check`。
 - approval 专项使用 SHE 公开 approval fixtures 与真实 UDS HMAC header 兼容回归；
 - 真实 Feishu App + SHE control plane + agent runtime 联调仍需在两侧发布环境中执行；
   验收项以 CHANGELOG 与 connector release notes 为准。
 
-## 7. dsh 宿主兼容（R58/R79/R80 双代适配）
+## 7. dsh 宿主兼容（R58/R79/R80/R81 双代适配）
 
 | dsh 宿主 | 状态 | 说明 |
 |---|---|---|
-| `0.2.1-rc.2` | 当前本机基线 | 模型切换走 `system-prompt/assemble` + `agent/request` 瀑布；`list_agents` 表面与 v0.27.3 一致 |
-| `0.3.0-rc.2` | 代码/配置/契约门禁已适配，待真机 | Model 路由改由 Agent 自持 `model.current()/select()`；实时增量走 `agent/assistant-stream`；bundle patch 与 0.3 dsh-base/preset 行对齐 |
+| `0.2.1-rc.2` | 已验证（含 boot smoke） | 模型切换走 `system-prompt/assemble` + `agent/request` 瀑布；`list_agents` 表面与 v0.27.3 一致；组合零告警 |
+| `0.3.0-rc.2` | 已真机部署 + R81 修复 | Model 路由改由 Agent 自持 `model.current()/select()`；实时增量走 `agent/assistant-stream`；补丁层不再放 `!!js` 代际门（§7.1） |
 
 同一发布包同时兼容两代：桥层按 `agent.model.select` 是否可用选择 Model 写入路径；bundle patch 同时保留
 0.2.1 的 `modelSelectionSettings` 与 0.3 的 `modelSelection`/`modelDiscovery` 配置键。宿主 `.d.ts` 契约门禁可用
 `FEISHU4DSH_DSH_PACKAGES=<解包后的 @deepseek-ai 目录> vitest run` 在升级前对 0.3 发布包运行。
 
-### 7.1 `tool-subagent-list-agents` 的代际口径（R80 A1）
+### 7.1 `list_agents` 的抑制口径（R80 A1 → R81 真机修正）
 
 dsh 0.2.1 的 `dsh-base` 带 host 层 `tool-subagent-list-agents` 行
 （插件 `@deepseek-ai/dsh-tool-subagent-control/list-agents`，模型面工具 `list_agents`）。
-v0.27.3 用 bundle 层的 disable 把它压掉，因此 `list_agents` 对所有会话（含语义为「仅持久 shell」的
+v0.27.3 用 bundle 层的 disable 把它压掉，因此该工具对所有会话（含语义为「仅持久 shell」的
 `minimal`）不可用。dsh 0.3.0-rc.2 同时删除了该行与该包的 `./list-agents` 子路径导出。
 
-补丁目标解析是**静态且按 id**的：`applyEntryPatches`（cordis-plugin-include / dsh-app-boot）先查 id、
-之后才求值 `!!js`，所以「代际判定」不可能写进普通 `- id: ... / disabled:` 覆盖里；而条目选项是**动态**的：
-Loader 每次组合都会用 `_resolveDisabled` 求值 `!!js` 的 `disabled`（与随包发布的
-`!!js process.platform === 'win32'` 同一机制），值为真即该条目不挂载，缺失的子路径永不被导入。
+**R81 结论：补丁层不做代际判定，只保留一条静态同名 disable。** 两条 loader 事实决定了这一点：
 
-本包因此成对发布两个条目：
+1. **补丁目标按 id 静态解析**：`applyEntryPatches`（cordis-plugin-include / dsh-app-boot）先查 id、
+   之后才求值任何 `!!js`，所以普通 `- id: ... / disabled:` 覆盖根本无法条件化；
+2. **条目选项在 Loader 自己的 entry ctx 上求值**：`_resolveDisabled` → `with (ctx) { eval(expr) }`，
+   而 cordis 4.2 下每个 Context（含 `ctx.root`）都是代理——未声明名的 SET 抛
+   `cannot set property "…" without provide`、GET 抛 `… without inject`，插件无法向该作用域发布属性；
+   加之同级条目并发挂载，即使能写也不保证求值时已存在。
 
-| 条目 | 作用 | 0.2.x | 0.3.x |
+v0.28.0 曾在 insert 行上放 `!!js` 代际表达式，真机（dsh 0.3.0-rc.2）表现为每次启动：
+
+```
+feishu4dsh: could not publish dshVersion=0.3.0-rc.2; …
+dsh: warning: 1 entry did not activate
+feishu4dsh-tool-subagent-list-agents (…): disabled expression failed: cannot get property "dshVersion" without inject
+```
+
+即门禁从未生效、只留下噪声（安全语义仍是 fail-closed，但设计意图落空）。再插一条自有 id 的行同样无效：
+顶层 `- insert:` 需要锚点 id 存在，否则又是一条告警。
+
+**当前口径**：
+
+| 宿主 | base 行 | 本包 disable | 结果 |
 |---|---|---|---|
-| `- id: tool-subagent-list-agents` + `name:` + `disabled: true` | 沿用 v0.27.3 的无条件 disable；声明 `name` 使误指向他人同 id 行不可能发生 | base 行同名 → disable 落地 → 工具不可用（回归修复） | 目标不存在 → **一条已知告警** |
-| `- insert:` `feishu4dsh-tool-subagent-list-agents`（`disabled: !!js` 读 `ctx.dshVersion` 与 `ctx.listAgentsPluginAvailable`）| 能力槽位：只在宿主 ≥0.3 **且其 manifest 确实导出 `./list-agents`** 时挂载 | 表达式为真 → 不挂载，绝不产生第二份定义 | 0.3.0-rc.2 已删该导出 → 仍不挂载；未来恢复导出的 0.3+ 宿主无需改 bundle 即自动补回 |
+| dsh ≤0.2.x | 存在且同名 | 落地生效 | `list_agents` 不可用（与 v0.27.3 完全一致） |
+| dsh 0.3.0-rc.2 | 已被上游删除 | 落空 → **一条已知告警** | `list_agents` 不可用（上游本就删了行与导出） |
 
-`ctx.dshVersion` / `ctx.listAgentsPluginAvailable` 由 `runtime.apply()` 写入根上下文
-（`publishDshVersion`）。版本解析顺序：`$FEISHU4DSH_DSH_VERSION` →
-`$DSH_HOME/profiles/$DSH_PROFILE/node_modules/@deepseek-ai/dsh[-app-boot]/package.json` → 本包依赖图 →
-常见全局安装位置；非 semver 的声明值被拒绝并打印一行提示。能力探测只认**与所报版本同一份**宿主 manifest
-（可用 `$FEISHU4DSH_LIST_AGENTS_AVAILABLE=true|false` 显式覆盖，供测试/排障）。两键任一缺失时代际表达式取
-fail-closed 分支（不挂载），并同样打印一行提示。
+`runtime.classifyDshGeneration()` / `hostExportsListAgents()` / `publishDshVersion()` 仍保留，用于 TS 侧判定与诊断：
+版本解析顺序 `$FEISHU4DSH_DSH_VERSION` → `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/@deepseek-ai/dsh[-app-boot]/package.json`
+→ 本包依赖图 → 常见全局位置；非 semver 值拒绝并提示一次。在 cordis 4.2 profile 下写入被静默忽略
+（不再逐次启动告警），因为已无任何补丁表达式依赖它。**若将来 loader 提供真正的运行时启用能力，再考虑恢复代际门。**
 
-**已知可接受告警（仅此一条）**：dsh 0.3 组合会出现
-`dsh: [feishu4dsh] patch: entry "tool-subagent-list-agents" not found`。它来自上表第一行的落空——与本仓历史上的
-`tool-ralph` 落空同类：**不影响启动、不影响组合结果、不改变任何工具面**。删掉这条 disable 会让 0.2.1 重新泄漏
-`list_agents`（即 R79 的回归），因此保留并在 `docs/TROUBLESHOOTING.md` §11 说明。
+**已知可接受告警（仅此一条）**：dsh 0.3 组合出现
+`dsh: [feishu4dsh] patch: entry "tool-subagent-list-agents" not found`——与本仓历史上的 `tool-ralph` 落空同类，
+不影响启动、组合结果与工具面。删除这条 disable 会让 0.2.1 重新泄漏 `list_agents`，故必须保留
+（见 `docs/TROUBLESHOOTING.md` §11）。
+
+**发布门禁**：`scripts/boot-smoke.sh` 用**已安装宿主自己的** `composeEntries` 复现真实组合，断言
+①无会抛错的代际表达式、②无可挂载的 `list_agents` 行、③`not found` 类告警不超过这一条；
+已并入 `scripts/publish-snapshot.sh check`。
 
 ### 7.2 能力差异一览
 
 | 能力 | dsh 0.2.1 | dsh 0.3.0-rc.2 |
 |---|---|---|
-| `list_agents` 工具 | 不可用（base 行被 disable，同 v0.27.3） | 不可用（上游删除该行与 `./list-agents` 导出；条件槽位因缺少导出而不挂载） |
+| `list_agents` 工具 | 不可用（base 行被静态 disable，同 v0.27.3） | 不可用（上游删除该行与 `./list-agents` 导出；本包也不再插自有行） |
 | 会话内模型切换 | `system-prompt/assemble` + `agent/request` 瀑布 | `agent.model.select()`（覆盖瀑布会被宿主拒绝） |
 | 实时正文/思考增量 | `agent/assistant-stream`（旧日志另有 `assistant/chunk`） | `agent/assistant-stream` |
 | 子代理模型选择配置键 | `modelSelectionSettings` | `modelSelection` / `modelDiscovery` |

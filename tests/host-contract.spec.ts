@@ -246,22 +246,24 @@ function livePatchText(): string {
     .join('\n')
 }
 
-describe('host contract: the list-agents gate stays generation-safe (internal)', () => {
-  // R80 A1: dsh 0.2.1's base ships `tool-subagent-list-agents` and MUST stay
-  // disabled (v0.27.3 behaviour); dsh 0.3.0-rc.2 deleted that row AND the
-  // plugin's `./list-agents` export, so its disable lands nowhere and costs one
-  // documented warning. The capability slot is OUR gated insert, which must only
-  // ever mount where the host really exports the plugin.
+describe('host contract: the list-agents suppression is static and safe (internal)', () => {
+  // R80 A1 + R81: dsh 0.2.1's base ships `tool-subagent-list-agents` and MUST stay
+  // disabled (v0.27.3 behaviour); dsh 0.3.0-rc.2 deleted that row AND the plugin's
+  // `./list-agents` export. R81 removed the patch-layer `!!js` gate entirely: entry
+  // options are evaluated against the Loader's own context chain, which under
+  // cordis 4.2 no plugin can publish into, so the expression threw at composition
+  // time (`disabled expression failed` + `warning: 1 entry did not activate`).
   const livePatch = livePatchText()
 
-  it('pairs the unconditional disable with our gated insert', async () => {
+  it('ships two static disables and no gated expression', async () => {
     const runtime = await import('../src/runtime.js')
-    // Structural read of the patch itself (comments stripped by the loader too).
-    expect(livePatch).toMatch(/^- id: tool-subagent-list-agents$/m)
-    expect(livePatch).toMatch(/^ {2}name: '@deepseek-ai\/dsh-tool-subagent-control\/list-agents'$/m)
-    expect(runtime.patchDisabledExpressions().has('feishu4dsh-tool-subagent-list-agents'), 'our insert carries the !!js gate').toBe(true)
-    // The base id must never be MOUNTED by an insert (that would import a path
-    // dsh 0.3 removed): only our own id may appear as an inserted row.
+    const statics = runtime.patchStaticDisableIds()
+    expect(statics.has('tool-subagent-list-agents'), 'base row disabled (the whole guarantee)').toBe(true)
+    // R81 removed our extra insert id: it could not be gated and only produced a
+    // second composer warning on 0.3.
+    expect(statics.has('feishu4dsh-tool-subagent-list-agents'), 'no redundant slot ships').toBe(false)
+    expect(runtime.patchDisabledExpressions().size, 'no patch-layer !!js gate any more').toBe(0)
+    // The base id must never be MOUNTED by an insert (0.3 has no such export).
     expect(livePatch).not.toMatch(/^ {4}- id: tool-subagent-list-agents$/m)
   })
 
@@ -271,24 +273,17 @@ describe('host contract: the list-agents gate stays generation-safe (internal)',
     expect(`${standard}${minimal}`).not.toContain('list-agents')
   })
 
-  it('gates on both published keys with a fail-closed default', async () => {
+  it('answers "never mounts" for every generation, fail-closed', async () => {
     const runtime = await import('../src/runtime.js')
-    const expr = runtime.patchDisabledExpressions().get('feishu4dsh-tool-subagent-list-agents')
-    expect(expr, 'the inserted row carries a !!js disabled expression').toBeDefined()
-    expect(String(expr)).toContain('ctx.dshVersion')
-    expect(String(expr)).toContain('ctx.listAgentsPluginAvailable')
+    for (const version of ['0.2.1-rc.2', '0.3.0-rc.2', '0.4.0', 'garbage', undefined]) {
+      expect(runtime.listAgentsRowMountsFor(version), String(version)).toBe(false)
+      expect(runtime.listAgentsRegisteredFor(version), String(version)).toBe(false)
+    }
     expect(runtime.DSH_VERSION_KEY).toBe('dshVersion')
     expect(runtime.LIST_AGENTS_CAPABILITY_KEY).toBe('listAgentsPluginAvailable')
-    // ≤0.2 hosts never mount; unknown hosts never mount.
-    expect(runtime.listAgentsRowMountsFor('0.2.1-rc.2', { listAgentsPluginAvailable: true })).toBe(false)
-    for (const unknown of [undefined, 'garbage', '1.0.0', '0.4.0']) {
-      expect(runtime.listAgentsRowMountsFor(unknown, { listAgentsPluginAvailable: true }), String(unknown)).toBe(false)
-    }
-    // ≥0.3 mounts ONLY with a confirmed export; registration needs it as well.
-    expect(runtime.listAgentsRowMountsFor('0.3.0-rc.2', { listAgentsPluginAvailable: false })).toBe(false)
-    expect(runtime.listAgentsRowMountsFor('0.3.0-rc.2', { listAgentsPluginAvailable: true })).toBe(true)
-    expect(runtime.listAgentsRegisteredFor('0.2.1-rc.2')).toBe(false)
-    expect(runtime.listAgentsRegisteredFor(undefined)).toBe(false)
+    expect(runtime.classifyDshGeneration('0.2.1-rc.2')).toBe('legacy')
+    expect(runtime.classifyDshGeneration('0.3.0-rc.2')).toBe('supported-modern')
+    expect(runtime.classifyDshGeneration('garbage')).toBe('unknown')
   })
 })
 

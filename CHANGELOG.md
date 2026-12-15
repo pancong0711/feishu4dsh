@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.28.1 (2026-12-15)
+
+**dsh 0.3 真机复核修复：补丁层代际 `!!js` 门禁失效（R81）**
+
+- **根因**：v0.28.0 把 list-agents 的代际判定写成 insert 行上的 `disabled: !!js`，但 cordis 4.2 下
+  每个 Context（含 `ctx.root`）都是代理——未声明名的 SET 抛 `cannot set property "…" without provide`、
+  GET 抛 `… without inject`，插件无法向 Loader 求值条目选项所用的 entry ctx 发布属性；同级条目又并发挂载。
+  真机每次启动出现 `could not publish dshVersion=…` + `warning: 1 entry did not activate` +
+  `disabled expression failed`，门禁从未生效（安全语义仍 fail-closed，但设计意图落空且污染日志）。
+- **修复**：`cordis.patch.yml` 撤掉自有 insert 行与全部 `!!js` 表达式，恢复 v0.27.3 的**单条静态同名 disable**
+  （0.2.x disable 落地→工具不可用；0.3 落空→仅一条已知告警，且上游本就删除该行与该子路径）。
+  净行为与 v0.27.3 一致，两代均无抛错。
+- `src/runtime.ts`：`publishDshVersion()` 改为「能写则写、写不进静默」，解析 `ctx.root` 失败时退回自身 ctx，
+  并以读回校验判定成功；新增 `patchStaticDisableIds()`，`listAgentsRowDisabledFor/MountsFor/RegisteredFor`
+  改为按补丁实际形态回答（当前恒为不挂载）；`classifyDshGeneration()` / `hostExportsListAgents()` 保留供 TS 侧使用。
+- **新发布门禁**：`scripts/boot-smoke.sh` 用已安装宿主自身的 `composeEntries` 复现真实组合，断言①无会抛错的
+  代际表达式、②无可挂载的 `list_agents` 行、③`not found` 类告警 ≤1；已并入 `scripts/publish-snapshot.sh check`。
+- 测试：`dsh-plugin-compat` 增加 cordis 4.2 代理语义回归（fiber ctx 上 publish 不抛错、不告警）与真实 composer
+  三态断言；`host-contract` 改为断言静态 disable + 无门控表达式。本机 0.2.1 与 0.3.0-rc.2 包树各
+  **57 files / 579 tests** ✓；`boot-smoke` 对 0.2.1-rc.2（零告警）与 0.3.0-rc.2（仅一条已知告警）均通过。
+- 文档：`docs/COMPATIBILITY.md` §7.1 改写为修复后的真实机制、§7.2 能力表更新；`docs/TROUBLESHOOTING.md` §11
+  （主本+去敏桩）补充「不要改回 `!!js` 门」的原因与排查命令；开发指引与架构文档同步该口径。
+
 ## 0.28.0 (2026-12-15)
 
 **dsh 0.3.0-rc.2 前瞻适配 + 发布前收口（本机宿主仍为 0.2.1-rc.2）**
@@ -32,7 +55,7 @@
   无需为本次升级发版**；离线回归 11 files / 58 tests 通过。核查结论与待联调清单写入
   `docs/COMPATIBILITY.md` §5（F1–F5）。顺带把源码注释里指向宿主入口的措辞中性化（不再以
   `dsh-web` 作为 runtime 名称出现）；文档中保留的 `dsh-web-app` 均指 dsh 官方 bundle 包名，与被下线的服务无关。
-- 版本：`0.27.3 → 0.28.0`（双代模型路由 + 实时流式属行为增强）；发布 tag `connector-v0.28.0`，
+- 版本：`0.27.3 → 0.28.0`（双代模型路由 + 实时流式属行为增强）；已发布：origin/main `383606f`、tag `connector-v0.28.0`，
   `compatibility.json` 兼容矩阵新增 0.28.0 行并把 0.27.3 标为 superseded。
 - 验证：`tsc -b` ✓；本机 0.2.1 与 0.3.0-rc.2 包树各 **57 files / 579 tests** ✓；
   0.2.1 `--dump-config` 零告警、0.3 仅上述一条已知告警。本机全局 dsh 与 `~/feishu4dsh` 部署副本未改动，

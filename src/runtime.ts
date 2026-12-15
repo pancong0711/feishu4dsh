@@ -20,8 +20,12 @@ import { Config, resolveConfig, hasChannelCredentials } from './config.js'
  */
 export const DSH_VERSION_KEY = 'dshVersion'
 
-/** The patch entry id carrying the R80 A1 generation gate. */
-const LIST_AGENTS_ROW_ID = 'feishu4dsh-tool-subagent-list-agents'
+/**
+ * The patch entry id that decides `list_agents`: the dsh ≤0.2 host-plane row
+ * (R81: one static same-name disable; our own insert id was inert and only added
+ * a second composer warning, so it no longer ships).
+ */
+const LIST_AGENTS_ROW_ID = 'tool-subagent-list-agents'
 
 /** Test/tool override for {@link hostExportsListAgents} (`undefined` = probe). */
 let listAgentsCapabilityOverride: boolean | undefined
@@ -178,32 +182,76 @@ function detectedHostVersion(): string | undefined {
  * `disabled` expressions — resolves it. Idempotent and never fatal.
  * @param ctx - any context of the running application.
  * @param override - an explicit semver to publish instead of auto-detection.
+ * @param verbose - report an unpublishable context through `internals.notify`
+ *   (opt-in: the ordinary boot path cannot act on it).
  * @returns the published version, or undefined when none could be resolved.
  */
-export function publishDshVersion(ctx: Context, override?: string): string | undefined {
+export function publishDshVersion(
+  ctx: Context,
+  override?: string,
+  verbose = false,
+): string | undefined {
   const version = override !== undefined && /^\d+\.\d+\.\d+/.test(override) ? override : detectDshVersion()
   for (const issue of takeDetectionIssues()) internals.notify(`feishu4dsh: ${issue}`)
   if (version === undefined) return undefined
-  let published = false
-  try {
-    const root = ctx.root as Context & Record<string, unknown>
-    const existing = root[DSH_VERSION_KEY]
-    if (typeof existing === 'string') return existing
-    root[DSH_VERSION_KEY] = version
-    // Capability companion for the same gate, read after the version is known so
-    // the probe pairs with this exact runtime copy. Absent ⇒ fail closed.
-    root[LIST_AGENTS_CAPABILITY_KEY] = hostExportsListAgents()
-    published = typeof root[DSH_VERSION_KEY] === 'string'
-  } catch {
-    // A frozen/proxied root must never take the channel down with it.
-    published = false
-  }
-  if (!published) {
-    // Without the key the shipped gate takes its fail-closed branch; say so,
-    // because that branch is the one that keeps `list_agents` off the surface.
-    internals.notify(`feishu4dsh: could not publish ${DSH_VERSION_KEY}=${version}; patch generation gates fall back to their default branch`)
+  const capability = hostExportsListAgents()
+  // R81: under cordis 4.2 EVERY context — including `ctx.root` — is a proxy whose
+  // SET trap throws for an undeclared name (`cannot set property "…" without
+  // provide`), so a plugin fiber cannot publish plain properties onto the app
+  // root. The Loader evaluates a sibling entry's `disabled: !!js` option against
+  // ITS OWN entry context chain, which our fiber can never reach anyway (and it
+  // does so before our apply() necessarily runs). A patch-layer generation gate
+  // therefore has no readable input in this architecture, and attempting the
+  // write only produced per-boot noise. Publish where a permissive (pre-4.2 or
+  // bare-composition) root DOES accept it, stay silent otherwise, and keep the
+  // shipped gate's fail-closed default documented in cordis.patch.yml.
+  const scope = resolvePublishScope(ctx)
+  const written = writeContextKey(scope, DSH_VERSION_KEY, version)
+    && writeContextKey(scope, LIST_AGENTS_CAPABILITY_KEY, capability)
+  if (!written && verbose) {
+    // Only the explicit diagnostic path reports: the normal boot cannot do
+    // anything about it, and a per-start warning would bury real signals.
+    internals.notify(`feishu4dsh: ${DSH_VERSION_KEY}/${LIST_AGENTS_CAPABILITY_KEY} are not publishable on this context; the list-agents gate stays disabled (fail-closed)`)
   }
   return version
+}
+
+/**
+ * Pick the context a plain-property publish can actually land on: the app root
+ * when its proxy accepts undeclared writes (bare compositions, cordis < 4.2),
+ * otherwise this plugin's own context — where a write succeeds but remains
+ * private, which is exactly the harmless outcome on a 4.2 profile boot.
+ * @param ctx - the plugin's scoped context.
+ * @returns the context to write through.
+ */
+function resolvePublishScope(ctx: Context): Context & Record<string, unknown> {
+  try {
+    return ctx.root as Context & Record<string, unknown>
+  } catch {
+    return ctx as Context & Record<string, unknown>
+  }
+}
+
+/**
+ * Write one plain value onto a context root, tolerating every proxy shape.
+ * Verified by read-back rather than by trusting the SET trap's return value.
+ * @param ctx - the root context to publish on.
+ * @param key - the context property name.
+ * @param value - a primitive value (string or boolean).
+ * @returns true when the value is readable afterwards.
+ */
+function writeContextKey(ctx: Context & Record<string, unknown>, key: string, value: string | boolean): boolean {
+  try {
+    ctx[key] = value
+  } catch {
+    // Declared-service semantics rejected the write (e.g. no matching provide).
+    return false
+  }
+  try {
+    return ctx[key] === value
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -240,11 +288,14 @@ function unwrapJsExpr(text: string): string {
 }
 
 /**
- * Every `!!js` `disabled` expression cordis.patch.yml ships, keyed by the entry
- * id that carries it — read from the REAL patch file so a test can never drift
- * from what composes. Covers top-level disable rows and conditional rows nested
- * under `- insert:` (both are Loader entry options → `_resolveDisabled`).
- * @returns a map of entry id → expression text.
+ * Every generation-gated (`!!js`) `disabled` option cordis.patch.yml ships, keyed
+ * by the entry id that carries it — read from the REAL patch file so a test can
+ * never drift from what composes. Covers top-level entries and rows nested under
+ * `- insert:` (both are Loader entry options → `_resolveDisabled`).
+ * R81: the shipped bundle has NO gated row — the list-agents suppression is
+ * static (see {@link patchStaticDisableIds}) because a patch-layer expression has
+ * no readable input under cordis 4.2 context proxies.
+ * @returns a map of entry id → expression text (empty for the current patch).
  */
 export function patchDisabledExpressions(): Map<string, string> {
   const lines = readFileSync(join(packageRoot(), 'cordis.patch.yml'), 'utf8').split('\n')
@@ -290,6 +341,40 @@ export function patchDisabledExpressions(): Map<string, string> {
 }
 
 /**
+ * Entry ids cordis.patch.yml disables STATICALLY (`disabled: true`), including
+ * rows nested under `- insert:`. Static rows never reach the Loader's expression
+ * evaluator — which is exactly why R81 moved the list-agents suppression here.
+ * @returns a set of entry ids carrying `disabled: true`.
+ */
+export function patchStaticDisableIds(): Set<string> {
+  const lines = readFileSync(join(packageRoot(), 'cordis.patch.yml'), 'utf8').split('\n')
+  const found = new Set<string>()
+  let topLevelId: string | undefined
+  let insertedId: string | undefined
+  for (const line of lines) {
+    const top = /^- id: (\S+)\s*$/.exec(line)
+    if (top !== null) {
+      topLevelId = String(top[1])
+      insertedId = undefined
+      continue
+    }
+    if (/^- insert:\s*$/.test(line)) {
+      topLevelId = undefined
+      insertedId = undefined
+      continue
+    }
+    const inserted = /^ {4}- id: (\S+)\s*$/.exec(line)
+    if (inserted !== null) {
+      insertedId = String(inserted[1])
+      continue
+    }
+    if (/^ {2}disabled: true\s*$/.test(line) && topLevelId !== undefined) found.add(topLevelId)
+    else if (/^ {6}disabled: true\s*$/.test(line) && insertedId !== undefined) found.add(insertedId)
+  }
+  return found
+}
+
+/**
  * Standalone evaluation of one shipped generation gate.
  * @param entryId - the patch entry id carrying the `!!js` disable expression.
  * @param version - the dsh version to model, e.g. `0.2.1-rc.2`; undefined
@@ -315,46 +400,40 @@ export function patchRowDisabledFor(
 }
 
 /**
- * Whether the conditional INSERT (`feishu4dsh-tool-subagent-list-agents`) is
- * DISABLED on a given host generation. Semantics (see cordis.patch.yml):
- *   - 0.2.x → true  → the row never mounts; the released v0.27.3 surface stays
- *     untouched (the base row's disable lives in the profile layer);
- *   - 0.3.x → false → the row mounts and supplies `list_agents` through this
- *     bundle, restoring what upstream dropped;
- *   - no published version → true, fail-closed.
- * @param version - the dsh version to model; undefined = no published key.
- * @returns whether the conditional row is disabled on that host.
+ * Whether OUR list-agents slot is disabled for a given host generation.
+ * R81: the shipped patch disables it **statically**. A patch-layer `!!js` gate
+ * cannot work here — entry options are evaluated against the Loader's own entry
+ * context chain, and under cordis 4.2 no plugin can publish into it (undeclared
+ * SET throws `… without provide`, undeclared GET throws `… without inject`), so
+ * the expression used to throw at composition time and left the row inert while
+ * warning on every boot. The answer is derived from the patch itself rather than
+ * hard-coded, so re-introducing a real gate would flip it back.
+ * @param version - the dsh version to model (kept for call-site symmetry).
+ * @param capabilities - unused by the static form; accepted for forward use.
+ * @returns true when the row cannot mount.
  */
 export function listAgentsRowDisabledFor(
   version: string | undefined,
   capabilities?: { readonly listAgentsPluginAvailable?: boolean },
 ): boolean {
-  // Outside the verified generations the row must not mount; report that as
-  // "disabled" so no caller can act on an expression we never validated.
-  const generation = classifyDshGeneration(version)
-  if (generation !== 'supported-modern' && generation !== 'legacy') return true
-  return patchRowDisabledFor(LIST_AGENTS_ROW_ID, version, capabilities)
+  if (patchDisabledExpressions().has(LIST_AGENTS_ROW_ID)) {
+    // A future gated form: evaluate it exactly the way the Loader would.
+    return patchRowDisabledFor(LIST_AGENTS_ROW_ID, version, capabilities)
+  }
+  // Static form (what ships): disabled iff the patch says so.
+  return patchStaticDisableIds().has(LIST_AGENTS_ROW_ID)
 }
 
 /**
- * Whether OUR conditional row would actually MOUNT on that host generation —
- * the inverse of {@link listAgentsRowDisabledFor}, named separately because
- * "mounts" is what decides whether the plugin gets imported at all.
- * @param version - the dsh version to model; undefined = no published key.
- * @returns true when the Loader would activate the inserted row.
+ * Whether OUR list-agents slot would actually MOUNT on a given generation.
+ * @param version - the dsh version to model.
+ * @param capabilities - optional capability override for forward compatibility.
+ * @returns true only when the patch lets the row activate.
  */
 export function listAgentsRowMountsFor(
   version: string | undefined,
   capabilities?: { readonly listAgentsPluginAvailable?: boolean },
 ): boolean {
-  // The shipped expression disables OUR row wherever another definition already
-  // decides the tool away (≤0.2.x, where the base row exists) and for unknown
-  // input; it only ALLOWS a mount on ≥0.3 hosts, where upstream deleted the row.
-  // A mount there is still conditional on the plugin actually being importable —
-  // see {@link listAgentsRegisteredFor}, which pairs this with the export probe.
-  // No published version → the shipped expression's `"0.0"` fallback disables
-  // the row, so answer "does not mount" without consulting an empty scope.
-  if (version === undefined) return false
   return !listAgentsRowDisabledFor(version, capabilities)
 }
 
@@ -452,21 +531,20 @@ export function hostExportsListAgents(): boolean {
 
 /**
  * The hard answer: would `list_agents` really be registered on this machine?
- * Combines the gate with the export probe of the SAME host copy that produced
- * the detected version, so a generation that dropped the subpath can never end
- * up mounting a missing plugin.
- * @param version - the dsh version to model; undefined = no published key.
- * @returns true only when the row mounts AND the plugin is importable there.
+ * With the R81 static shape the answer is always "no": the tool stays off on
+ * ≤0.2 (base row disabled, as released since v0.27.3) and on ≥0.3 (upstream
+ * deleted both the row and the export). It becomes meaningful again only if a
+ * future patch reintroduces a gate that a real runtime enable hook can drive.
+ * @param version - the dsh version to model.
+ * @returns true only when the row mounts AND the host can provide the plugin.
  */
 export function listAgentsRegisteredFor(version: string | undefined): boolean {
-  // Uncharted hosts (non-semver, ≥1.0, …) are never answered "yes": we cannot
-  // know whether they ship the row or the export.
-  if (classifyDshGeneration(version) !== 'supported-modern') return false
-  const available = hostExportsListAgents()
-  // Same source of truth as the shipped expression — and a mounting row still
-  // needs an importable plugin, so the capability answers BOTH questions.
-  return listAgentsRowMountsFor(version, { listAgentsPluginAvailable: available }) && available
+  if (!listAgentsRowMountsFor(version)) return false
+  // A mounting row still needs an importable plugin on the SAME host copy whose
+  // version we detected, or the loader would fail on a missing subpath.
+  return hostExportsListAgents()
 }
+
 
 /**
  * R44: the durable-state write seam for dsh 0.2.0. A plugin's settings section

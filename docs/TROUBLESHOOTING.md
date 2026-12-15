@@ -318,17 +318,17 @@ registered variables: provider, model
 `dsh: [feishu4dsh] patch: entry "tool-subagent-list-agents" not found`，但服务照常
 `bootstrap` → `connected`，功能正常。
 
-**原因**：**已知可接受告警**。dsh 0.2.1 的 `dsh-base` 带 host 层 `tool-subagent-list-agents`
+**判定**：**已知可接受告警**。dsh 0.2.1 的 `dsh-base` 带 host 层 `tool-subagent-list-agents`
 行（模型面工具 `list_agents`），插件必须禁用它，否则 `list_agents` 会泄漏进所有会话
 （含语义为「仅持久 shell」的 `minimal`）；dsh 0.3.0-rc.2 已删除该行与该包的
 `./list-agents` 子路径，于是禁用补丁在 0.3 上落空并留下这一条告警——与历史上
-`tool-ralph` 落空同类，不影响启动与工具面。
+`tool-ralph` 落空同类，不影响启动、组合结果与工具面。
 
-**处置**：无需处理。这条 disable 是 0.2.1 上不泄漏 `list_agents` 的保证，删掉会退回旧行为；
-插件另带一条代际条件行，只在宿主 ≥0.3 且确实导出该子路径时才挂载，因此 0.3.0-rc.2 上不会
-导入已不存在的插件。确需消除该告警时，只在 profile 层对本包条目做同 id 覆盖，不要修改部署副本
-里的 bundle patch（升级会被覆盖）。详见 `docs/COMPATIBILITY.md` §7.1。
-
+**处置**：无需处理，也不要删这行 disable（会让 0.2.1 重新泄漏）。同一位置**不要**改用
+`!!js` 代际表达式：cordis 4.2 的 context 代理对未声明名一律抛错，插件无法向 Loader 求值
+条目选项所用的作用域发布属性，只会带来 `disabled expression failed` +
+`warning: 1 entry did not activate` 的噪声。若确实不接受这条告警，只在 profile 层对本包条目做
+同 id 覆盖，不要修改部署副本里的 bundle patch（升级会被覆盖）。详见 `docs/COMPATIBILITY.md` §7.1。
 ## SHE connector 状态矩阵（feishu4dsh standalone）
 
 | 现象 | 判定 | 处理 |

@@ -5626,13 +5626,13 @@ describe('bridge: R38 agent preset mounting', () => {
       .split('\n')
       .map(line => line.replace(/(^|\s)#.*$/, ''))
       .join('\n')
-    // R80 A1: the list-agents surface is a PAIR — the unconditional disable of the
-    // base id (the 0.2.x guarantee, costing one documented 0.3 warning) plus our
-    // generation-gated insert (the capability slot). Neither may be MOUNTED as a
-    // base-id row, and no PRESET may declare the subpath at all: on dsh 0.3 the
+    // R80 A1 + R81: the list-agents surface is ONE static same-name disable of the
+    // base id (patch targeting resolves by id before any expression runs, so a
+    // `!!js` gate cannot live there; our extra insert was inert and only added a
+    // second warning). No PRESET may declare the subpath either: on dsh 0.3 the
     // plugin has no `./list-agents` export, so such a row fails the audit.
-    expect(livePatch).toMatch(/^- id: tool-subagent-list-agents$/m)
-    expect(livePatch).not.toMatch(/^ {4}- id: tool-subagent-list-agents$/m)
+    expect(livePatch).toMatch(/^- id: tool-subagent-list-agents\n {2}name: '@deepseek-ai\/dsh-tool-subagent-control\/list-agents'\n {2}disabled: true/m)
+    expect(livePatch).not.toContain('feishu4dsh-tool-subagent-list-agents')
     const presetBlock = livePatch.slice(livePatch.indexOf('- id: preset-standard'))
     expect(presetBlock).not.toContain('list-agents')
     // …while the preset still composes the package per agent.

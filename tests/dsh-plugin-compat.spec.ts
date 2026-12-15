@@ -131,48 +131,57 @@ describe('dsh 0.3 forward-compatibility gate (host-free)', () => {
     }
   })
 
-  it('publishes the host version AND capability onto the root context (R80 A1)', async () => {
+  it('publishes onto a permissive root and stays silent on a 4.2-style fiber ctx (R81)', async () => {
     const runtime = await import('../src/runtime.js')
     const { Context } = await import('@deepseek-ai/cordis')
-    const ctx = new Context() as unknown as Record<string, unknown>
-    expect(runtime.publishDshVersion(ctx as never, '0.3.0-rc.2')).toBe('0.3.0-rc.2')
-    // Both keys land as plain values on the ROOT, so every descendant Loader
-    // context resolves them through `with (ctx)` like the shipped expression does.
-    const child = (ctx as any).extend({}) as Record<string, unknown>
-    expect(typeof child[runtime.DSH_VERSION_KEY]).toBe('string')
+    // A bare root context accepts undeclared writes; both keys must land and be
+    // readable by descendant contexts (the shape the Loader evaluates against).
+    const root = new Context() as unknown as Record<string, unknown>
+    expect(runtime.publishDshVersion(root as never, '0.3.0-rc.2')).toBe('0.3.0-rc.2')
+    const child = (root as any).extend({}) as Record<string, unknown>
+    expect(child[runtime.DSH_VERSION_KEY]).toBe('0.3.0-rc.2')
     expect(typeof child[runtime.LIST_AGENTS_CAPABILITY_KEY]).toBe('boolean')
-    // Idempotent: a second publish keeps the first value.
-    expect(runtime.publishDshVersion(ctx as never, '0.2.1-rc.2')).toBe('0.3.0-rc.2')
-  })
-  it('gates the list-agents row per host generation (R80 A1)', async () => {
-    // v0.27.3 disabled the 0.2.1 base row; dsh 0.3.0-rc.2 deleted that row AND
-    // the package's `/list-agents` export, so a plain disable warns on every 0.3
-    // boot. The shipped gate therefore lives on OUR inserted row and reads both
-    // the published version and the published capability.
-    const runtime = await import('../src/runtime.js')
-    expect(runtime.patchDisabledExpressions().has('feishu4dsh-tool-subagent-list-agents'), 'conditional insert carries a !!js gate').toBe(true)
-    // ≤0.2 hosts: the base row exists → our row stays off either way.
-    for (const available of [true, false]) {
-      expect(runtime.listAgentsRowDisabledFor('0.2.1-rc.2', { listAgentsPluginAvailable: available }), `0.2.x cap=${available}`).toBe(true)
-      expect(runtime.listAgentsRowMountsFor('0.2.1-rc.2', { listAgentsPluginAvailable: available })).toBe(false)
+
+    // R81 regression: a plugin fiber ctx (cordis 4.2 proxy) REJECTS undeclared
+    // writes and even `ctx.root` reads. publishDshVersion must neither throw nor
+    // emit a per-boot warning — the shipped gate is static, so nothing depends
+    // on this publish succeeding.
+    const captured: unknown[] = []
+    const previousNotify = runtime.internals.notify
+    runtime.internals.notify = (line: string) => void captured.push(line)
+    try {
+      let fiberCtx: unknown
+      ;(root as any).plugin({
+        name: 'r81-probe',
+        inject: [],
+        apply: (ctx: unknown) => { fiberCtx = ctx },
+      })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(() => runtime.publishDshVersion(fiberCtx as never, '0.3.0-rc.2')).not.toThrow()
+      expect(runtime.publishDshVersion(fiberCtx as never, '0.3.0-rc.2')).toBe('0.3.0-rc.2')
+      expect(captured.filter(line => String(line).includes('could not publish'))).toEqual([])
+    } finally {
+      runtime.internals.notify = previousNotify
     }
-    // ≥0.3 hosts: mounting requires the exported plugin.
-    expect(runtime.listAgentsRowDisabledFor('0.3.0-rc.2', { listAgentsPluginAvailable: true })).toBe(false)
-    expect(runtime.listAgentsRowMountsFor('0.3.0-rc.2', { listAgentsPluginAvailable: true })).toBe(true)
-    expect(runtime.listAgentsRowDisabledFor('0.3.0-rc.2', { listAgentsPluginAvailable: false })).toBe(true)
-    expect(runtime.listAgentsRowMountsFor('0.3.0-rc.2', { listAgentsPluginAvailable: false })).toBe(false)
-    // No published keys at all → fail-closed.
-    expect(runtime.listAgentsRowDisabledFor(undefined)).toBe(true)
-    expect(runtime.listAgentsRowMountsFor(undefined)).toBe(false)
-    // Uncharted hosts never answer "yes".
-    for (const unknown of ['garbage', '1.0.0', '0.4.0']) {
-      expect(runtime.classifyDshGeneration(unknown), unknown).toBe('unknown')
-      expect(runtime.listAgentsRowMountsFor(unknown, { listAgentsPluginAvailable: true }), unknown).toBe(false)
-      expect(runtime.listAgentsRegisteredFor(unknown), unknown).toBe(false)
+  })
+
+  it('suppresses list-agents statically on every generation (R81)', async () => {
+    // R80 A1 restored the 0.2.x disable; R81 dropped the patch-layer `!!js` gate
+    // because entry options are evaluated against a context no plugin can publish
+    // into under cordis 4.2 (`cannot get property "dshVersion" without inject` →
+    // `disabled expression failed` + `warning: 1 entry did not activate`).
+    const runtime = await import('../src/runtime.js')
+    expect(runtime.patchDisabledExpressions(), 'no gated expressions ship').toEqual(new Map())
+    const statics = runtime.patchStaticDisableIds()
+    expect(statics.has('tool-subagent-list-agents'), 'base row disabled on 0.2.x').toBe(true)
+    expect(statics.has('feishu4dsh-tool-subagent-list-agents'), 'R81 dropped the redundant slot').toBe(false)
+    for (const version of ['0.2.1-rc.2', '0.3.0-rc.2', '0.4.0', 'garbage', undefined]) {
+      expect(runtime.listAgentsRowMountsFor(version), String(version)).toBe(false)
+      expect(runtime.listAgentsRegisteredFor(version), String(version)).toBe(false)
     }
     expect(runtime.isLegacyDshGeneration('0.2.1-rc.2')).toBe(true)
     expect(runtime.isLegacyDshGeneration('0.3.0-rc.2')).toBe(false)
-    expect(runtime.isLegacyDshGeneration('garbage')).toBe(false)
+    expect(runtime.classifyDshGeneration('garbage')).toBe('unknown')
   })
 
   it('the bridge and model-selection modules carry the 0.3 native path', () => {
@@ -191,9 +200,9 @@ describe('dsh 0.3 forward-compatibility gate (host-free)', () => {
 const hostRoot = findHostPackagesDir()
 
 describe.skipIf(hostRoot === undefined)('dsh 0.3 forward-compatibility gate (installed host)', () => {
-  it('detects the booted host version from its profile tree (R80 A1)', async () => {
-    // The gate's real input: a profile whose node_modules carries a dsh copy
-    // must report THAT copy's version, not whatever CLI happens to be on PATH.
+  it('detects the booted host version from its profile tree (R81)', async () => {
+    // The detection half still matters for diagnostics and TS-side decisions,
+    // even though the patch no longer gates on it.
     const runtime = await import('../src/runtime.js')
     const home = mkdtempSync(join(tmpdir(), 'f4d-detect-'))
     try {
@@ -205,12 +214,10 @@ describe.skipIf(hostRoot === undefined)('dsh 0.3 forward-compatibility gate (ins
       process.env.DSH_HOME = home
       process.env.DSH_PROFILE = 'probe'
       try {
-        const detected = runtime.detectDshVersion()
-        expect(detected).toBe('0.3.0-rc.2')
-        // The gate's answer for a modern host depends only on the capability
-        // flag; mounting requires the export, which this synthetic tree lacks.
-        expect(runtime.listAgentsRowDisabledFor(detected, { listAgentsPluginAvailable: true })).toBe(false)
-        expect(runtime.listAgentsRowDisabledFor(detected, { listAgentsPluginAvailable: false })).toBe(true)
+        expect(runtime.detectDshVersion()).toBe('0.3.0-rc.2')
+        expect(runtime.classifyDshGeneration(runtime.detectDshVersion())).toBe('supported-modern')
+        // Static suppression holds regardless of what this host exports.
+        expect(runtime.listAgentsRowMountsFor('0.3.0-rc.2')).toBe(false)
       } finally {
         if (previousHome === undefined) delete process.env.DSH_HOME
         else process.env.DSH_HOME = previousHome
@@ -222,98 +229,79 @@ describe.skipIf(hostRoot === undefined)('dsh 0.3 forward-compatibility gate (ins
     }
   })
 
-  it('the shipped gate leaves list_agents unavailable unless the host exports it (R80 A1)', async () => {
-    // The invariant R80 A1 must hold on EVERY host: our conditional row never
-    // registers `list_agents` where another definition already decides it away,
-    // and never mounts a subpath the host does not export.
+  it('the located host never ends up mounting list_agents (R81)', async () => {
     const runtime = await import('../src/runtime.js')
     const manifestPath = join(hostRoot as string, 'dsh-tool-subagent-control', 'package.json')
     expect(existsSync(manifestPath)).toBe(true)
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { version?: unknown; exports?: Record<string, unknown> }
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { exports?: Record<string, unknown> }
     const exported = manifest.exports !== undefined && Object.hasOwn(manifest.exports, './list-agents')
-    // The helpers pair the probe with `detectDshVersion()`; model the located
-    // host as the running one (the plugin-prefixed override exists exactly for
-    // this — `DSH_VERSION` belongs to the host CLI).
+    const hostVersion = hostVersionOf(hostRoot as string)
     const previousDeclared = process.env.FEISHU4DSH_DSH_VERSION
-    if (typeof manifest.version === 'string') process.env.FEISHU4DSH_DSH_VERSION = manifest.version
+    if (typeof hostVersion === 'string') process.env.FEISHU4DSH_DSH_VERSION = hostVersion
     try {
-    // ≤0.2 hosts: the base row exists → our row stays off, whatever the export says.
-    for (const available of [true, false]) {
-      expect(runtime.listAgentsRowDisabledFor('0.2.1-rc.2', { listAgentsPluginAvailable: available }), `0.2.x cap=${available}`).toBe(true)
-      expect(runtime.listAgentsRegisteredFor('0.2.1-rc.2')).toBe(false)
-    }
-    // ≥0.3 hosts: mounting requires the export; without it nothing registers.
-    expect(runtime.listAgentsRowDisabledFor('0.3.0-rc.2', { listAgentsPluginAvailable: true })).toBe(false)
-    expect(runtime.listAgentsRowDisabledFor('0.3.0-rc.2', { listAgentsPluginAvailable: false })).toBe(true)
-    expect(runtime.hostExportsListAgents()).toBe(exported)
-    expect(runtime.listAgentsRegisteredFor('0.3.0-rc.2')).toBe(exported)
-    // Unknown hosts are always fail-closed.
-    for (const unknown of [undefined, 'garbage', '1.0.0', '0.4.0']) {
-      expect(runtime.listAgentsRegisteredFor(unknown), String(unknown)).toBe(false)
-    }
-    expect(runtime.patchDisabledExpressions().has('feishu4dsh-tool-subagent-list-agents')).toBe(true)
+      // Whatever the host exports, the shipped patch keeps our slot off, so the
+      // tool cannot be registered through us on either generation.
+      expect(runtime.listAgentsRegisteredFor(hostVersion)).toBe(false)
+      expect(runtime.listAgentsRowMountsFor(hostVersion)).toBe(false)
+      // The capability probe itself still reports the truth about the host copy.
+      expect(runtime.hostExportsListAgents()).toBe(exported)
     } finally {
       if (previousDeclared === undefined) delete process.env.FEISHU4DSH_DSH_VERSION
       else process.env.FEISHU4DSH_DSH_VERSION = previousDeclared
     }
   })
 
-  it('the host patch composer keeps our gated row unambiguous (R80 A1)', async () => {
-    // The composer lives in BOTH cordis-plugin-include (arity 3) and dsh-app-boot
-    // (arity 2, index-based); try each until one exposes a usable function so
-    // this gate survives either generation's packaging choice.
-    const candidates = ['cordis-plugin-include', 'dsh-app-boot']
-      .map(pkg => hostModuleEntry(hostRoot as string, pkg))
-      .filter((entry): entry is string => entry !== undefined)
-    // The 0.3 export is `applyPatches(data, patches, warn)` returning
-    // `{ data, index }`; the 0.2.x export is `applyEntryPatches(data, patches,
-    // warn)` returning the array. Normalize both shapes here.
-    type Composer = (data: unknown[], patches: unknown[], warn: (message: string, ...args: unknown[]) => void) => unknown[]
-    let applyEntryPatches: Composer | undefined
-    for (const file of candidates) {
-      const mod = await import(file) as Record<string, unknown>
-      const raw = mod['applyEntryPatches'] ?? mod['applyPatches']
-      if (typeof raw !== 'function') continue
-      const fn = raw as (...args: unknown[]) => unknown
-      applyEntryPatches = (data, patches, warn) => {
-        const out = fn(data, patches, warn)
-        if (Array.isArray(out)) return out
-        if (out !== null && typeof out === 'object' && Array.isArray((out as { data?: unknown }).data)) {
-          return (out as { data: unknown[] }).data
-        }
-        throw new Error(`unexpected patch composer result from ${file}`)
+  it('the real patch composer keeps list_agents off on both generations (R81)', async () => {
+    // Exercise the INSTALLED host's own composer instead of a re-implementation:
+    // `applyEntryPatches` resolves non-insert patches by ID BEFORE any expression
+    // runs, which is exactly the constraint that forced R81 to go static.
+    const file = hostModuleEntry(hostRoot as string, 'cordis-plugin-include') ?? hostModuleEntry(hostRoot as string, 'dsh-app-boot')
+    expect(file, 'the host exposes its patch composer').toBeDefined()
+    const mod = await import(String(file)) as Record<string, unknown>
+    const raw = mod['applyEntryPatches'] ?? mod['applyPatches']
+    if (typeof raw !== 'function') throw new Error('no host patch composer found')
+    const fn = raw as (...args: unknown[]) => unknown
+    const compose = (data: unknown[], patches: unknown[], warn: (m: string, ...a: unknown[]) => void): unknown[] => {
+      const out = fn(structuredClone(data), structuredClone(patches), warn)
+      if (Array.isArray(out)) return out as unknown[]
+      if (out !== null && typeof out === 'object' && Array.isArray((out as { data?: unknown }).data)) {
+        return (out as { data: unknown[] }).data
       }
-      break
+      throw new Error(`unexpected patch composer result from ${file}`)
     }
-    if (applyEntryPatches === undefined) throw new Error(`no host patch composer found in ${candidates.join(', ')}`)
+    const LIST_ROW = 'tool-subagent-list-agents'
+    const PLUGIN = '@deepseek-ai/dsh-tool-subagent-control/list-agents'
+    // Exactly what cordis.patch.yml ships for this tool after R81.
+    const shippedPatches = [{ id: LIST_ROW, name: PLUGIN, disabled: true }]
     const collect = () => {
       const lines: string[] = []
       return { lines, warn: (message: string, ...args: unknown[]) => void lines.push(`${message} ${args.map(String).join(' ')}`) }
     }
-    // Same-name target → the disable lands (this is the 0.2.1 base shape).
-    const same = collect()
-    const landed = applyEntryPatches(
-      [{ id: 'tool-subagent-list-agents', name: '@deepseek-ai/dsh-tool-subagent-control/list-agents' }],
-      [{ id: 'tool-subagent-list-agents', name: '@deepseek-ai/dsh-tool-subagent-control/list-agents', disabled: true }],
-      same.warn,
-    )
-    expect((landed[0] as { disabled?: unknown }).disabled).toBe(true)
-    expect(same.lines).toEqual([])
-    // Foreign name under our id → skipped with `name mismatch`, never silently
-    // overridden: this is what makes the unconditional disable safe to ship.
+
+    // 0.2.x-shaped base (row present): the same-name override lands → disabled.
+    const legacy = collect()
+    const legacyTree = compose([{ id: LIST_ROW, name: PLUGIN }], shippedPatches, legacy.warn)
+    const legacyRow = legacyTree.find(row => (row as { id?: string }).id === LIST_ROW) as { disabled?: unknown } | undefined
+    expect(legacyRow?.disabled, 'base row stays disabled on 0.2.x').toBe(true)
+    expect(legacy.lines, 'zero composer diagnostics on the 0.2.x shape').toEqual([])
+
+    // 0.3-shaped base (row deleted): the override misses → exactly the ONE known
+    // warning class documented in docs/COMPATIBILITY.md §7.1, and no other row
+    // can mount the plugin either.
+    const modern = collect()
+    const modernTree = compose([], shippedPatches, modern.warn)
+    expect(modernTree.filter(row => String((row as { id?: string }).id ?? '').includes('list-agents'))).toEqual([])
+    expect(modern.lines.length, 'exactly one known warning class on 0.3').toBe(1)
+    expect(modern.lines.join(' '), 'the documented not-found warning').toContain('not found')
+
+    // A foreign row under the same id must never be silently overridden.
     const clash = collect()
-    const skipped = applyEntryPatches(
-      [{ id: 'tool-subagent-list-agents', name: 'some-other-plugin' }],
-      [{ id: 'tool-subagent-list-agents', name: '@deepseek-ai/dsh-tool-subagent-control/list-agents', disabled: true }],
-      clash.warn,
-    )
-    expect((skipped[0] as { disabled?: unknown }).disabled).toBeUndefined()
+    const clashed = compose([{ id: LIST_ROW, name: 'some-other-plugin' }], shippedPatches, clash.warn)
+    expect((clashed.find(row => (row as { id?: string }).id === LIST_ROW) as { disabled?: unknown } | undefined)?.disabled).toBeUndefined()
     expect(clash.lines.join(' ')).toContain('name mismatch')
-    // Missing target → the known `entry not found` warning class (0.3 only).
-    const absent = collect()
-    applyEntryPatches([], [{ id: 'tool-subagent-list-agents', disabled: true }], absent.warn)
-    expect(absent.lines.join(' ')).toContain('not found')
   })
+
+
 
   it('every @deepseek-ai package/subpath named by the bundle patch resolves on the host', () => {
     const patch = livePatchLines()

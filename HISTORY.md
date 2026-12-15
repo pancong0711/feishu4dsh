@@ -17,6 +17,7 @@
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
+| 0.28.1 | 2026-12-15 | **dsh 0.3 真机修复（R81）**：撤掉补丁层 `!!js` 代际门（cordis 4.2 context 代理使插件无法发布、真机每启动报 `disabled expression failed` + `1 entry did not activate`），`list_agents` 回到单条静态同名 disable（行为同 v0.27.3）；`publishDshVersion` 静默容错；新增 `scripts/boot-smoke.sh` 并并入发布门禁；57 files / 579 tests |
 | 0.28.0 | 2026-12-15 | **dsh 0.3 双代适配（前瞻）**：Agent 自持 `model.current()/select()` 写入路径 + `agent/assistant-stream` 实时渲染；`list_agents` 改为「无条件 disable + 代际条件 insert」成对口径（修 0.2.1 泄漏、0.3 零挂载缺失子路径）；宿主版本/能力探测与契约门禁（真实 `applyEntryPatches` + 0.3 `.d.ts`）；57 files / 579 tests |
 | 0.27.3 | 2026-12-11 | **修复发布打包**：tarball 纳入 `lib/`；checksum 去除临时绝对路径；新增强制构建/打包脚本；撤回 0.27.2 资产 |
 | 0.27.2 | 2026-12-10 | **合并发布**：SHE 审批接入 + SHE packages 0.1.4 + DingTalk 0.26.2/0.26.3 可靠性/文件发送/网络加固；发布快照不回退远端已有能力；57 files / 552 tests |
