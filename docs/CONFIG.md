@@ -118,6 +118,51 @@ feishu4dsh 的配置由 Cordis profile patch / settings 提供，凭据建议通
 
 > `!!js` 表示配置解析期求值；单感叹号 `!js` 语义不同，勿混用。
 
+## preset 出厂覆盖：minimal 挂压缩栈（opt-in，默认关闭）
+
+出厂 `minimal` 预设刻意**不含**压缩栈（保 token 最省、零常驻成本），长会话超限由通道
+`/compact [N] [问题]` 兜底（摘要落盘→开新会话注入）。这与 dsh-web 出厂 minimal（自带
+自动压缩）是有意差异。
+
+仅当某部署确实需要 minimal 跑超长自动收敛会话时，才在**部署 profile patch**
+（`~/.dsh/profiles/<profile>/cordis.patch.yml`）里按同 id **整行替换**覆盖
+`preset-minimal`：复制本包 bundle 声明（`cordis.patch.yml`）的完整块，并在
+`config.plugins` 末尾追加压缩三行——
+
+```yaml
+# profile patch：preset-minimal + 宿主压缩栈（示例省略 Windows pwsh 变体行，实际照抄须含 bundle 原块全部条目）
+- insert:
+    - id: preset-minimal
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: minimal
+        order: 3
+        plugins:
+          # …以下 persona / persistent-shell 各段照抄 cordis.patch.yml 出厂声明…
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+```
+
+注意事项：
+
+- profile 层同 id 整行替换 bundle 声明：**写了就必须写全**，漏抄任何一段等于删掉该段；
+  改后用 `dsh --profile <p> --dump-config` 确认 `id: preset-minimal` 只有一份且来自 profile 层。
+- 挂上 `command-compact` 后，宿主同名命令在位时 `/compact` 走宿主、通道接管自动退位；
+  该分流在 minimal 上建议真机确认一次（无 `.feishu4dsh/compact/` 摘要文件生成即为走了宿主）。
+- 自动压缩本身是额外的 summarize 模型调用；较新 dsh 上 minimal 系压缩失败会停发
+  （上游 checkpoint 耐久性语义），opt-in 前请评估。
+
 ## SHE standalone gateway（独立进程）
 
 SHE 模式不挂载 dsh bridge，也不需要 `/she` 前缀。普通文本直接作为
