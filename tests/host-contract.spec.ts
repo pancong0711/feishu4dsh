@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { TURN_END_KINDS } from '../src/host.js'
+import { findHostPackagesDir, hostVersionOf, isHost030, readHostTypeFile, readHostTypeTree } from './host-install.js'
 
 /**
  * R47 (F2) + R50: the host contract is the plugin's ONE upgrade surface, so it
@@ -30,29 +30,9 @@ function srcFiles(): { name: string; source: string }[] {
     .map(name => ({ name, source: readFileSync(join(SRC, name), 'utf8') }))
 }
 
-/**
- * Locate an installed dsh's `@deepseek-ai/*` package directory.
- * @returns the directory holding `dsh-session/`, or undefined when this
- *   checkout has no host installed (standalone build/test).
- */
-function hostPackagesDir(): string | undefined {
-  const candidates = [
-    process.env.FEISHU4DSH_DSH_PACKAGES,
-    join(dirname(process.execPath), '..', 'lib', 'node_modules', '@deepseek-ai', 'dsh', 'node_modules', '@deepseek-ai'),
-    join(homedir(), '.npm-global', 'lib', 'node_modules', '@deepseek-ai', 'dsh', 'node_modules', '@deepseek-ai'),
-    '/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai',
-    '/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai',
-  ].filter((entry): entry is string => entry !== undefined && entry !== '')
-  for (const candidate of candidates) {
-    if (existsSync(join(candidate, 'dsh-session', 'lib', 'types', 'types.d.ts'))) return candidate
-  }
-  return undefined
-}
-
 /** Read one host type file, or undefined when this host does not ship it. */
 function hostTypeFile(root: string, pkg: string, ...rest: string[]): string | undefined {
-  const path = join(root, pkg, 'lib', 'types', ...rest)
-  return existsSync(path) ? readFileSync(path, 'utf8') : undefined
+  return readHostTypeFile(root, pkg, ...rest)
 }
 
 describe('host contract: turn/end reason vocabulary (internal)', () => {
@@ -142,7 +122,7 @@ describe('host contract: session log accessor (internal)', () => {
   })
 })
 
-const hostRoot = hostPackagesDir()
+const hostRoot = findHostPackagesDir()
 
 describe.skipIf(hostRoot === undefined)('host contract: installed dsh types', () => {
   it('TURN_END_KINDS matches the installed TurnEndReasonMap', () => {
@@ -178,10 +158,29 @@ describe.skipIf(hostRoot === undefined)('host contract: installed dsh types', ()
   })
 
   it('Session exposes snapshotEvents() and no `events` property', () => {
-    const source = hostTypeFile(hostRoot as string, 'dsh-session', 'index.d.ts')
-    expect(source).toBeDefined()
-    expect(source as string).toContain('snapshotEvents(')
-    expect(source as string).not.toMatch(/get events\(\)/)
+    // dsh 0.2.x declares the class in index.d.ts; 0.3 splits the interface
+    // into session.d.ts, so inspect the whole published type tree.
+    const source = readHostTypeTree(hostRoot as string, 'dsh-session')
+    expect(source).toContain('snapshotEvents(')
+    expect(source).not.toMatch(/get events\(\)/)
+  })
+
+  it('agent-owned model selection contract matches the installed host generation', () => {
+    const source = readHostTypeTree(hostRoot as string, 'dsh-agent')
+    expect(source).toContain("'agent/assistant-stream'")
+    if (isHost030(hostRoot as string)) {
+      // dsh 0.3: model routing is Agent-owned. The bridge must write through
+      // agent.model.select() and never override agent/request.
+      expect(source).toMatch(/readonly model: Model;/)
+      expect(source).toMatch(/interface Model \{[\s\S]*?current\(\):[\s\S]*?select\(/)
+      expect(source).toMatch(/'agent\/pre-step'[\s\S]*?modelSelection: Readonly<ModelSelection>/)
+      expect(source).toMatch(/export declare function installModelSelection\(agentCtx: Context\): \(\) => void/)
+      expect(hostVersionOf(hostRoot as string)).toMatch(/^0\.3\./)
+    } else {
+      // dsh 0.2.x has no Agent.model; the channel's scoped agent/request
+      // waterfall remains the routing path.
+      expect(source).not.toMatch(/readonly model: Model;/)
+    }
   })
 
   it('sessionQuery observations are disposable leases', () => {
@@ -247,6 +246,52 @@ function livePatchText(): string {
     .join('\n')
 }
 
+describe('host contract: the list-agents gate stays generation-safe (internal)', () => {
+  // R80 A1: dsh 0.2.1's base ships `tool-subagent-list-agents` and MUST stay
+  // disabled (v0.27.3 behaviour); dsh 0.3.0-rc.2 deleted that row AND the
+  // plugin's `./list-agents` export, so its disable lands nowhere and costs one
+  // documented warning. The capability slot is OUR gated insert, which must only
+  // ever mount where the host really exports the plugin.
+  const livePatch = livePatchText()
+
+  it('pairs the unconditional disable with our gated insert', async () => {
+    const runtime = await import('../src/runtime.js')
+    // Structural read of the patch itself (comments stripped by the loader too).
+    expect(livePatch).toMatch(/^- id: tool-subagent-list-agents$/m)
+    expect(livePatch).toMatch(/^ {2}name: '@deepseek-ai\/dsh-tool-subagent-control\/list-agents'$/m)
+    expect(runtime.patchDisabledExpressions().has('feishu4dsh-tool-subagent-list-agents'), 'our insert carries the !!js gate').toBe(true)
+    // The base id must never be MOUNTED by an insert (that would import a path
+    // dsh 0.3 removed): only our own id may appear as an inserted row.
+    expect(livePatch).not.toMatch(/^ {4}- id: tool-subagent-list-agents$/m)
+  })
+
+  it('keeps the subpath out of every preset declaration', () => {
+    const standard = livePatch.slice(livePatch.indexOf('- id: preset-standard'))
+    const minimal = standard.slice(0, standard.indexOf('- id: preset-minimal'))
+    expect(`${standard}${minimal}`).not.toContain('list-agents')
+  })
+
+  it('gates on both published keys with a fail-closed default', async () => {
+    const runtime = await import('../src/runtime.js')
+    const expr = runtime.patchDisabledExpressions().get('feishu4dsh-tool-subagent-list-agents')
+    expect(expr, 'the inserted row carries a !!js disabled expression').toBeDefined()
+    expect(String(expr)).toContain('ctx.dshVersion')
+    expect(String(expr)).toContain('ctx.listAgentsPluginAvailable')
+    expect(runtime.DSH_VERSION_KEY).toBe('dshVersion')
+    expect(runtime.LIST_AGENTS_CAPABILITY_KEY).toBe('listAgentsPluginAvailable')
+    // ≤0.2 hosts never mount; unknown hosts never mount.
+    expect(runtime.listAgentsRowMountsFor('0.2.1-rc.2', { listAgentsPluginAvailable: true })).toBe(false)
+    for (const unknown of [undefined, 'garbage', '1.0.0', '0.4.0']) {
+      expect(runtime.listAgentsRowMountsFor(unknown, { listAgentsPluginAvailable: true }), String(unknown)).toBe(false)
+    }
+    // ≥0.3 mounts ONLY with a confirmed export; registration needs it as well.
+    expect(runtime.listAgentsRowMountsFor('0.3.0-rc.2', { listAgentsPluginAvailable: false })).toBe(false)
+    expect(runtime.listAgentsRowMountsFor('0.3.0-rc.2', { listAgentsPluginAvailable: true })).toBe(true)
+    expect(runtime.listAgentsRegisteredFor('0.2.1-rc.2')).toBe(false)
+    expect(runtime.listAgentsRegisteredFor(undefined)).toBe(false)
+  })
+})
+
 describe('host contract: shipped presets assemble (internal)', () => {
   it('every interpolated name is a variable the prompt loop provides', () => {
     const refs = [...livePatchText().matchAll(/\{\{([A-Za-z0-9_]+)\}\}/g)].map(match => String(match[1]))
@@ -279,7 +324,7 @@ describe('host contract: shipped presets assemble (internal)', () => {
 })
 
 describe('host contract: shipped presets assemble (installed host)', () => {
-  const hostRoot = hostPackagesDir()
+  const hostRoot = findHostPackagesDir()
 
   it.skipIf(hostRoot === undefined)('both presets render through the real host interpolator', async () => {
     // Load the real dsh-system-prompt and render each preset's persona exactly

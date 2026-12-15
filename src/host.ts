@@ -7,7 +7,9 @@
  * implementations at runtime. Field shapes mirror `@deepseek-ai/dsh-agent`,
  * `@deepseek-ai/dsh-session`, and `@deepseek-ai/dsh-user-approval` as of
  * dsh 0.1.0-rc.6 (R38 additions mirror `@deepseek-ai/dsh-agent-presets` and
- * `@deepseek-ai/dsh-session-query` as of dsh 0.1.5-rc.1).
+ * `@deepseek-ai/dsh-session-query` as of dsh 0.1.5-rc.1; the 0.3.0 contract
+ * adds agent-owned `model.current()/select()` and the live
+ * `agent/assistant-stream` event).
  * @module feishu4dsh/host
  */
 
@@ -41,7 +43,7 @@ export interface HostSession {
   snapshotEvents?(): readonly HostSessionEvent[]
   /**
    * The routing header of the session's most recent model request, as the
-   * web/headless hosts log it; absent on older hosts or before any turn.
+   * host logs it; absent on older hosts or before any turn.
    */
   readonly requestHeader?: () => { config?: HostRequestHeaderConfig } | undefined
 }
@@ -62,6 +64,56 @@ export interface HostModelSelection {
   model: string
   reasoningEffort?: unknown
 }
+
+/** The agent-owned model choice API introduced by dsh 0.3. */
+export interface HostAgentModel {
+  /**
+   * Resolve the choice for the next step: a recorded pending/last-used
+   * selection, otherwise the Agent's live options.
+   */
+  current(): HostModelSelection | undefined
+  /**
+   * Replace the next step's complete provider/model/effort selection. The
+   * host appends a `model/selection` log event and treats it as authoritative;
+   * dsh 0.3 rejects `agent/request` waterfall attempts to override it.
+   */
+  select(selection: HostModelSelection): void
+}
+
+/**
+ * One live assistant-stream publication from `agent/assistant-stream`.
+ * Mirrors `@deepseek-ai/dsh-agent` `AssistantStreamFrame` (dsh 0.2.1+); the
+ * chunks are process-local, not committed `session/event` records.
+ */
+export type HostAssistantStreamFrame =
+  | {
+    readonly type: 'start'
+    readonly attemptId: string
+    readonly revision: number
+    readonly turn: number
+    readonly step: number
+  }
+  | {
+    readonly type: 'chunk'
+    readonly attemptId: string
+    readonly revision: number
+    readonly index: number
+    readonly time: number
+    readonly chunk: {
+      readonly type: string
+      readonly text?: string
+      readonly usage?: TokenUsageData
+    }
+  }
+  | {
+    readonly type: 'end'
+    readonly attemptId: string
+    readonly revision: number
+    readonly index: number
+    readonly outcome:
+      | { readonly kind: 'committed'; readonly eventType: 'assistant/message' | 'assistant/attempt'; readonly seq: number }
+      | { readonly kind: 'abandoned' }
+  }
 
 /** Token accounting for one model call (cache fields optional). */
 export interface TokenUsageData {
@@ -305,6 +357,11 @@ export function hookCancel(reason: string): HostAgentCancelCause {
 export interface HostAgent {
   readonly id: string
   readonly session: HostSession
+  /**
+   * Agent-owned durable model selection (dsh 0.3+). Absent on older hosts,
+   * where the channel installs its own `agent/request` waterfall instead.
+   */
+  readonly model?: HostAgentModel
   /** Queue an ordinary follow-up turn and wake the driver. */
   followup(message: HostUserMessage): void
   /**
@@ -333,10 +390,19 @@ export interface HostAgentHandle {
   dispose(): Promise<void>
 }
 
-/** Per-agent provider/model routing accepted by the registry. */
+/**
+ * Creation-time composition callback. Both dsh 0.2.1 and 0.3 invoke it as
+ * `(agentCtx, agent)`; the second argument is optional here so hand-written
+ * host fakes that only model the older shape keep compiling.
+ */
+export type HostAgentSetup = (agentCtx: Context, agent?: HostAgent) => Promise<void> | void
+
+/** Per-agent provider/model/effort routing accepted by the registry. */
 export interface HostAgentOptions {
   readonly provider?: string | undefined
   readonly model?: string | undefined
+  /** Adapter-owned effort; dsh 0.3 also carries it on ModelSelection. */
+  readonly reasoningEffort?: unknown
 }
 
 /** The `agents` registry service (subset of the host `AgentRegistry`). */
@@ -345,13 +411,13 @@ export interface HostAgentRegistry {
   resume(options: {
     readonly resumeSessionId: string
     readonly agentOptions?: HostAgentOptions
-    readonly setup?: (agentCtx: Context) => Promise<void>
+    readonly setup?: HostAgentSetup
   }): Promise<HostAgentHandle>
   create(options: {
     readonly sessionId: string
     readonly meta?: { readonly cwd?: string; readonly agentPreset?: string }
     readonly agentOptions?: HostAgentOptions
-    readonly setup?: (agentCtx: Context) => Promise<void>
+    readonly setup?: HostAgentSetup
   }): Promise<HostAgentHandle>
   /** Look up a live agent by session id. */
   get?(sessionId: string): HostAgent | undefined
@@ -424,10 +490,11 @@ export interface HostDefaultModel {
 }
 
 /**
- * The dsh-provided per-agent model-selection installer (the web/headless
- * `installModelSelection`): it wires waterfall listeners so the selection's
- * `current` routes the agent's next request. Optional — a host without it
- * degrades to "model switching unsupported" instead of failing.
+ * Optional host-provided legacy per-agent model-selection installer, kept for
+ * older/deployment-local compositions that expose it as a Cordis service.
+ * Real dsh 0.2.1/0.3 do NOT expose `installModelSelection` as a service; the
+ * channel uses the 0.3 agent-owned `model.select()` path or its own scoped
+ * waterfall fallback instead.
  */
 export interface HostInstallModelSelection {
   (agentCtx: Context, selection: {
@@ -745,5 +812,10 @@ declare module '@deepseek-ai/cordis' {
       request: HostQuestionRequest,
       next: () => Promise<HostQuestionAnswer>,
     ): Promise<HostQuestionAnswer>
+    /** Process-local assistant stream frames (dsh 0.2.1+); never persisted. */
+    'agent/assistant-stream'(payload: {
+      readonly agent: HostAgent
+      readonly frame: HostAssistantStreamFrame
+    }): void
   }
 }

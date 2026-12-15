@@ -10,7 +10,7 @@ import { resolveAuthorization } from '../src/acl.js'
 import { channelOptions } from '../src/adapter.js'
 import type { ChannelPort, ResourceType } from '../src/adapter.js'
 import { resolveLocale, strings } from '../src/strings.js'
-import type { HostAgent, HostAgentCancelCause, HostAgentHandle, HostAgentOptions, HostRequestHeaderConfig, HostSession, HostSessionEvent, HostUserMessage } from '../src/host.js'
+import type { HostAgent, HostAgentCancelCause, HostAgentHandle, HostAgentModel, HostAgentOptions, HostModelSelection, HostRequestHeaderConfig, HostSession, HostSessionEvent, HostUserMessage } from '../src/host.js'
 import type { MutableSelection } from '../src/model-selection.js'
 import type { SessionRecord } from '../src/session-registry.js'
 import { agentKeyOf, sessionIdOf } from '../src/sessions.js'
@@ -20,6 +20,19 @@ import { sleep, splitWithCodeFences } from '../src/util.js'
 /* ------------------------------------------------------------------ */
 /* Fakes                                                               */
 /* ------------------------------------------------------------------ */
+
+class FakeAgentModel implements HostAgentModel {
+  readonly selections: HostModelSelection[] = []
+  currentValue: HostModelSelection | undefined
+  /** Optional fault injection for the host's durable selection append. */
+  selectError?: Error
+  current(): HostModelSelection | undefined { return this.currentValue }
+  select(selection: HostModelSelection): void {
+    if (this.selectError !== undefined) throw this.selectError
+    this.selections.push({ ...selection })
+    this.currentValue = { ...selection }
+  }
+}
 
 class FakeAgent implements HostAgent {
   readonly followups: HostUserMessage[] = []
@@ -43,6 +56,8 @@ class FakeAgent implements HostAgent {
   headerReader?: () => { config?: HostRequestHeaderConfig } | undefined
   /** When set, the fake session exposes the dsh session log (R26). */
   sessionEvents?: readonly HostSessionEvent[]
+  /** Present when the fake impersonates a dsh 0.3 Agent (native model API). */
+  model?: FakeAgentModel
   constructor(readonly id: string) {}
   /**
    * `logStyle` models which host generation this agent impersonates:
@@ -117,7 +132,8 @@ class FakePort implements ChannelPort {
   async removeReactionByEmoji(): Promise<boolean> { return true }
 }
 
-function fakeHost() {
+function fakeHost(options?: { readonly nativeModel?: boolean }) {
+  const nativeModel = options?.nativeModel === true
   const created: FakeAgent[] = []
   const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>()
   const services = new Map<string, unknown>()
@@ -156,12 +172,18 @@ function fakeHost() {
     setupContext,
     agents: {
       async resume(): Promise<never> { throw new Error('nothing to resume in tests') },
-      async create(options: { sessionId: string; meta?: { cwd?: string }; agentOptions?: HostAgentOptions; setup?: (ctx: { get(name: string): unknown }) => Promise<void> }) {
-        if (options.setup !== undefined) await options.setup(setupContext)
-        const agent = new FakeAgent(options.sessionId)
-        agent.cwd = options.meta?.cwd
-        agent.preset = options.meta?.agentPreset
-        agent.agentOptions = options.agentOptions
+      async create(request: { sessionId: string; meta?: { cwd?: string; agentPreset?: string }; agentOptions?: HostAgentOptions; setup?: (ctx: { get(name: string): unknown }, agent?: FakeAgent) => Promise<void> | void }) {
+        const agent = new FakeAgent(request.sessionId)
+        agent.cwd = request.meta?.cwd
+        agent.preset = request.meta?.agentPreset
+        agent.agentOptions = request.agentOptions
+        if (nativeModel) {
+          agent.model = new FakeAgentModel()
+          agent.model.currentValue = request.agentOptions === undefined
+            ? undefined
+            : { ...request.agentOptions }
+        }
+        if (request.setup !== undefined) await request.setup(setupContext, agent)
         created.push(agent)
         return { agent, async dispose(): Promise<void> {} }
       },
@@ -185,6 +207,7 @@ function makeEnv(
   hooks?: BridgeHooks,
   mutateConfig?: (config: ResolvedConfig) => void,
   report: (line: string) => void = () => undefined,
+  hostOptions?: { readonly nativeModel?: boolean },
 ) {
   const workspace = mkdtempSync(join(tmpdir(), 'feishu4dsh-ws-'))
   // resolveConfig floors approvalTimeoutMs at 10s for production safety;
@@ -202,7 +225,7 @@ function makeEnv(
   // sections) BEFORE the bridge hydrates it, mirroring the host contract.
   mutateConfig?.(config)
   const port = new FakePort()
-  const host = fakeHost()
+  const host = fakeHost(hostOptions)
   // Install the bridge under test.
   const dispose = installBridge(
     host,
@@ -540,6 +563,54 @@ describe('bridge: replies', () => {
     const replies = port.sent.filter(m => typeof m.input.markdown === 'string')
     const text = replies.map(m => m.input.markdown).join('')
     expect(text).toBe('Hello world')
+  })
+
+
+  it('renders live agent/assistant-stream deltas and dedupes the committed message (dsh 0.2.1+/0.3)', async () => {
+    const { host, port } = makeEnv()
+    await textMessage(port, 'hello')
+    const agent = host.created[0]
+    if (agent === undefined) throw new Error('agent missing')
+
+    host.emit('session/event', { id: agent.id }, { type: 'turn/start', data: { turn: 1 } })
+    host.emit('agent/assistant-stream', {
+      agent,
+      frame: { type: 'start', attemptId: 'a1', revision: 1, turn: 1, step: 1 },
+    })
+    host.emit('agent/assistant-stream', {
+      agent,
+      frame: {
+        type: 'chunk', attemptId: 'a1', revision: 1, index: 0, time: 1,
+        chunk: { type: 'text-delta', text: 'Hello ' },
+      },
+    })
+    // Usage frames are ignored live: assistant/message carries the authoritative
+    // per-step usage, so counting both would double the token summary.
+    host.emit('agent/assistant-stream', {
+      agent,
+      frame: {
+        type: 'chunk', attemptId: 'a1', revision: 1, index: 1, time: 2,
+        chunk: { type: 'usage', usage: { inputTokens: 99, outputTokens: 99 } },
+      },
+    })
+    host.emit('agent/assistant-stream', {
+      agent,
+      frame: {
+        type: 'chunk', attemptId: 'a1', revision: 1, index: 2, time: 3,
+        chunk: { type: 'text-delta', text: 'world' },
+      },
+    })
+    host.emit('session/event', { id: agent.id }, {
+      type: 'assistant/message',
+      data: { turn: 1, message: { content: [{ type: 'text', text: 'Hello world' }] } },
+    })
+    host.emit('session/event', { id: agent.id }, {
+      type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } },
+    })
+    await sleep(20)
+
+    const replies = port.sent.filter(m => typeof m.input.markdown === 'string')
+    expect(replies.map(m => m.input.markdown).join('')).toBe('Hello world')
   })
 
   it('reports a failed turn', async () => {
@@ -1341,6 +1412,81 @@ describe('bridge: R8 /model switching', () => {
 
     await textMessage(port, '/model p2/m2')
     expect(port.sent.some(m => String(m.input.markdown ?? '').includes('不支持切换'))).toBe(true)
+  })
+
+  it('R58-a: dsh 0.3 native model API receives /model pins through agent.model.select', async () => {
+    const { host, port } = makeEnv(undefined, undefined, undefined, undefined, { nativeModel: true })
+    host.services.set('agentDefaultModel', defaultsOf('p_default', 'm_default'))
+
+    await textMessage(port, 'hello')
+    const agent = host.created[0]
+    if (agent?.model === undefined) throw new Error('native fake model missing')
+    // Creation with no pin and no effort preference must not write a selection.
+    expect(agent.model.selections).toEqual([])
+
+    await textMessage(port, '/model p2/m2')
+    expect(port.sent.some(m => String(m.input.markdown ?? '').includes('已切换当前会话模型为 p2/m2'))).toBe(true)
+    expect(agent.model.selections.at(-1)).toEqual({ provider: 'p2', model: 'm2' })
+  })
+
+  it('R58-b: a pre-agent pin is written when dsh 0.3 creates the Agent', async () => {
+    const { host, port } = makeEnv(undefined, undefined, undefined, undefined, { nativeModel: true })
+    host.services.set('agentDefaultModel', defaultsOf('p_default', 'm_default'))
+
+    await textMessage(port, '/model p_pre/m_pre')
+    await textMessage(port, 'hello')
+    const agent = host.created[0]
+    expect(agent?.model?.selections).toEqual([{ provider: 'p_pre', model: 'm_pre' }])
+  })
+
+  it('R58-e: a rejected agent.model.select surfaces as a failed /model switch', async () => {
+    const { host, port } = makeEnv(undefined, undefined, undefined, undefined, { nativeModel: true })
+    host.services.set('agentDefaultModel', defaultsOf('p_default', 'm_default'))
+    await textMessage(port, 'hello')
+    const agent = host.created[0]
+    if (agent?.model === undefined) throw new Error('native fake model missing')
+    agent.model.selectError = new Error('selection append refused')
+
+    await textMessage(port, '/model p2/m2')
+    const replies = port.sent.map(m => String(m.input.markdown ?? ''))
+    expect(replies.some(text => text.includes('selection append refused'))).toBe(true)
+    expect(replies.some(text => text.includes('已切换当前会话模型为 p2/m2'))).toBe(false)
+  })
+
+  it('R58-d: a dsh 0.3 pending pre-turn selection is not mislabeled as the default', async () => {
+    const { host, port } = makeEnv(undefined, undefined, undefined, undefined, { nativeModel: true })
+    host.services.set('agentDefaultModel', defaultsOf('p_default', 'm_default'))
+    await textMessage(port, 'hello')
+    const agent = host.created[0]
+    if (agent?.model === undefined) throw new Error('native fake model missing')
+    // Session can answer requestHeader (empty before first turn), while the
+    // host Agent already holds a pending selection different from the default.
+    agent.headerReader = () => undefined
+    agent.model.currentValue = { provider: 'p_pending', model: 'm_pending' }
+
+    await textMessage(port, '/status')
+    const status = port.sent.filter(m => String(m.input.markdown ?? '').includes('会话状态')).pop()
+    const text = String(status?.input.markdown)
+    expect(text).toContain('模型：p_pending/m_pending')
+    expect(text).not.toContain('尚未开始对话')
+  })
+
+  it('R58-c: /model effort high and default both reach agent.model.select', async () => {
+    const { host, port } = makeEnv(undefined, undefined, undefined, undefined, { nativeModel: true })
+    host.services.set('agentDefaultModel', defaultsOf('p_default', 'm_default'))
+    await textMessage(port, 'hello')
+    const agent = host.created[0]
+    if (agent?.model === undefined) throw new Error('native fake model missing')
+
+    await textMessage(port, '/model effort high')
+    expect(agent.model.selections.at(-1)).toEqual({
+      provider: 'p_default', model: 'm_default', reasoningEffort: 'high',
+    })
+
+    await textMessage(port, '/model effort default')
+    const cleared = agent.model.selections.at(-1)
+    expect(cleared).toEqual({ provider: 'p_default', model: 'm_default' })
+    expect(Object.hasOwn(cleared ?? {}, 'reasoningEffort')).toBe(false)
   })
 
   it('R8-c: the approver list gates switching; listed approvers succeed', async () => {
@@ -5266,7 +5412,7 @@ describe('bridge: R38 agent preset mounting', () => {
     'skill-filesystem', 'tool-skill',
     'command-goal', 'tool-goal', 'plan-mode',
     'compaction-basic', 'command-compact', 'tool-result-pruner',
-    'tool-subagent-control', 'tool-subagent-list-agents', 'tool-subagent', 'tool-subagent-fork',
+    'tool-subagent-control', 'tool-subagent', 'tool-subagent-fork',
     // R50: `tool-ralph` is NOT here — dsh 0.2.1 dropped that host-plane row
     // (the package survives and the `standard` preset composes it per agent),
     // so disabling it only produced `patch: entry "tool-ralph" not found`.
@@ -5471,6 +5617,24 @@ describe('bridge: R38 agent preset mounting', () => {
     expect(patch).toContain('- id: feishu4dsh')
     // R50: no host-plane disable for a row the host no longer ships.
     expect([...disabledPresetRows]).not.toContain('tool-ralph')
+    // R58/R80 (dsh 0.3): dsh-base dropped the HOST-plane
+    // `tool-subagent-list-agents` row and the package dropped its
+    // `./list-agents` subpath, so the PRESET must never declare that plugin —
+    // a preset row pointing at a missing export fails the mount on 0.3.
+    expect([...disabledPresetRows]).not.toContain('tool-subagent-list-agents')
+    const livePatch = patch
+      .split('\n')
+      .map(line => line.replace(/(^|\s)#.*$/, ''))
+      .join('\n')
+    // R80 A1: the list-agents surface is a PAIR — the unconditional disable of the
+    // base id (the 0.2.x guarantee, costing one documented 0.3 warning) plus our
+    // generation-gated insert (the capability slot). Neither may be MOUNTED as a
+    // base-id row, and no PRESET may declare the subpath at all: on dsh 0.3 the
+    // plugin has no `./list-agents` export, so such a row fails the audit.
+    expect(livePatch).toMatch(/^- id: tool-subagent-list-agents$/m)
+    expect(livePatch).not.toMatch(/^ {4}- id: tool-subagent-list-agents$/m)
+    const presetBlock = livePatch.slice(livePatch.indexOf('- id: preset-standard'))
+    expect(presetBlock).not.toContain('list-agents')
     // …while the preset still composes the package per agent.
     expect(patch).toContain("name: '@deepseek-ai/dsh-tool-ralph'")
   })
@@ -5489,6 +5653,11 @@ describe('bridge: R38 agent preset mounting', () => {
       expect(patch).toContain(
         "- id: subagent-model-selection-settings\n      name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'",
       )
+      // R58: dsh 0.3 replaced `modelSelectionSettings` with
+      // `modelSelection` + `modelDiscovery` on the tool row; ship both so the
+      // same bundle works before and after the host upgrade.
+      expect(patch).toContain('modelSelection: true')
+      expect(patch).toContain('modelDiscovery: true')
       // Host row, not a preset row: the value is sampled when a Session is
       // composed, so it must sit on the host plane alongside the registry.
       const settingsRow = patch.indexOf('- id: subagent-model-selection-settings')

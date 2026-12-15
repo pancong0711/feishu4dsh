@@ -1,7 +1,7 @@
 {
   "name": "feishu4dsh",
   "description": "Feishu/Lark and DingTalk channel gateway for DeepSeek Harness and the SHE control plane: platform connectors drive dsh agents or connect directly to SHE gateway.v1",
-  "version": "0.27.3",
+  "version": "0.28.0",
   "type": "module",
   "keywords": [
     "dsh",
@@ -21,7 +21,8 @@
   ],
   "packageManager": "pnpm@11.22.0",
   "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.1-rc.2"
   },
   "scripts": {
     "build": "node -e \"const fs=require('node:fs');for(const p of ['lib','tsconfig.tsbuildinfo'])fs.rmSync(p,{recursive:true,force:true})\" && tsc -b",

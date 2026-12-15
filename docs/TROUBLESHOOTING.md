@@ -126,7 +126,7 @@ agent "feishu-<sessionId>" has no provider/model: set AgentOptions.provider and 
 dsh 的某些工具（例如 `workflow`）会同步等待全部子任务完成才返回结果。期间：
 
 - 主 Agent 的当前 turn 处于“等待工具结果”状态；
-- feishu4dsh 只有在 `assistant/chunk` / `assistant/message` / `turn/end` 时才会向飞书输出；
+- feishu4dsh 只有在实时 `agent/assistant-stream` 帧（dsh 0.2.1+；旧日志为 `assistant/chunk`）、落账 `assistant/message` 或 `turn/end` 时才会向飞书输出；
 - 工具执行中的中间进度不会主动推到飞书。
 
 因此飞书侧看起来“卡住”，实际后台仍在工作。
@@ -147,7 +147,7 @@ zstd -dc <session>/session.jsonl.zstd | tail -5
 
 - `tool/call` / `tool/result` 交替出现；
 - `tool-workflow/agent-start` / `tool-workflow/agent-end` 数量持续增加；
-- `llm/retry-started` 后仍有后续 `assistant/chunk`；
+- `llm/retry-started` 后仍有后续 `assistant/message`（或实时流式帧）；
 
 说明任务仍在执行，不是死锁。
 
@@ -311,6 +311,23 @@ registered variables: provider, model
 ```
 
 重启服务即可。删掉这行不会丢失工作目录信息：dsh 的工作目录服务会另外提供当前目录。
+
+## 9. 升级 dsh 0.3 后出现 `patch: entry "tool-subagent-list-agents" not found`
+
+**现象**：宿主机升到 dsh `0.3.0-rc.2` 后启动日志多出一行
+`dsh: [feishu4dsh] patch: entry "tool-subagent-list-agents" not found`，但服务照常
+`bootstrap` → `connected`，功能正常。
+
+**原因**：**已知可接受告警**。dsh 0.2.1 的 `dsh-base` 带 host 层 `tool-subagent-list-agents`
+行（模型面工具 `list_agents`），插件必须禁用它，否则 `list_agents` 会泄漏进所有会话
+（含语义为「仅持久 shell」的 `minimal`）；dsh 0.3.0-rc.2 已删除该行与该包的
+`./list-agents` 子路径，于是禁用补丁在 0.3 上落空并留下这一条告警——与历史上
+`tool-ralph` 落空同类，不影响启动与工具面。
+
+**处置**：无需处理。这条 disable 是 0.2.1 上不泄漏 `list_agents` 的保证，删掉会退回旧行为；
+插件另带一条代际条件行，只在宿主 ≥0.3 且确实导出该子路径时才挂载，因此 0.3.0-rc.2 上不会
+导入已不存在的插件。确需消除该告警时，只在 profile 层对本包条目做同 id 覆盖，不要修改部署副本
+里的 bundle patch（升级会被覆盖）。详见 `docs/COMPATIBILITY.md` §7.1。
 
 ## SHE connector 状态矩阵（feishu4dsh standalone）
 

@@ -2,15 +2,18 @@
  * Per-agent model selection (R7/R8): the pure logic behind `/status`'s
  * "real current model" display and `/model`'s session-scoped live switch.
  *
- * The host's `installModelSelection` (web/headless `selectionFor`) routes the
- * agent's next request to `selection.current`; this module builds that mutable
- * selection, reads what a session actually ran last from its request header,
- * and decides what `/status` should display. No host imports here.
+ * dsh 0.2.1 routes model changes through a `system-prompt/assemble` +
+ * `agent/request` waterfall; dsh 0.3 moved that authority to the Agent's own
+ * `model.current()/select()` API and rejects any `agent/request` waterfall
+ * that changes the fixed provider/model/effort. This module keeps the mutable
+ * channel-side selection, composes per-model effort preferences, and exposes
+ * BOTH installers so the bridge can pick the host generation at runtime. No
+ * host imports here.
  * @module feishu4dsh/model-selection
  */
 
 import { randomUUID } from 'node:crypto'
-import type { HostAgentOptions, HostModelSelection, HostRequestHeaderConfig, HostSession } from './host.js'
+import type { HostAgentOptions, HostAgentModel, HostModelSelection, HostRequestHeaderConfig, HostSession } from './host.js'
 
 /** A mutable per-agent selection handed to the host's installer. */
 export interface MutableSelection {
@@ -103,7 +106,7 @@ export type SelectionFallback = () => HostModelSelection | undefined
 
 /**
  * Build the mutable selection installed via the host's `installModelSelection`.
- * Mirrors the web host's `selectionFor`: an explicit pick wins; otherwise the
+ * Mirrors the host's own `selectionFor`: an explicit pick wins; otherwise the
  * getter resolves lazily (session log → default), so `/model` only has to set
  * `current` and the next step routes there.
  */
@@ -115,14 +118,24 @@ export class AgentModelSelection implements MutableSelection {
     private readonly effortOf?: EffortResolver,
   ) {}
 
-  get current(): HostModelSelection | undefined {
-    const base = this.picked ?? this.fallback()
+  /**
+   * Apply the per-model effort preference to one base selection without
+   * overwriting an explicit effort the base already carries (log or default).
+   * R28: both host-generation installers share this composition.
+   */
+  compose(base: HostModelSelection | undefined): HostModelSelection | undefined {
     if (base === undefined || base.reasoningEffort !== undefined || this.effortOf === undefined) return base
-    // R28: compose the per-model preference WITHOUT overwriting an explicit
-    // effort the base already carries (log or default). The channel keeps the
-    // preference table, so both installer paths see the same composition.
     const effort = this.effortOf(base)
     return effort === undefined ? base : { ...base, reasoningEffort: effort }
+  }
+
+  /** Whether a configured preference would change this base selection. */
+  hasEffortPreference(base: HostModelSelection | undefined): boolean {
+    return base !== undefined && base.reasoningEffort === undefined && this.effortOf?.(base) !== undefined
+  }
+
+  get current(): HostModelSelection | undefined {
+    return this.compose(this.picked ?? this.fallback())
   }
 
   set current(next: HostModelSelection | undefined) {
@@ -147,10 +160,82 @@ export function createAgentModelSelection(fallback: SelectionFallback, effortOf?
 }
 
 
+/** The subset of a scoped Cordis context the installers need. */
+interface ScopedEventContext {
+  on(
+    event: string,
+    listener: (...args: never[]) => unknown,
+    options?: { readonly prepend?: boolean },
+  ): () => void
+}
+
+interface PreStepPayload {
+  readonly agent?: { readonly session: Pick<HostSession, 'requestHeader'> }
+  readonly messages?: readonly unknown[]
+  readonly step?: number
+  readonly signal?: { readonly aborted?: boolean }
+  /** Present on dsh 0.3: the step's fixed selection, captured before pre-step. */
+  readonly modelSelection?: HostModelSelection
+}
+
+interface PreStepDecision {
+  readonly kind?: string
+  readonly messages?: readonly unknown[]
+}
+
 /**
- * Install the same per-agent mutable selection used by dsh's Web/headless
- * entry points, but WITHOUT depending on a host-provided `installModelSelection`
- * service (which dsh does not expose as a Cordis service).
+ * Append dsh's durable model-switch notice when the upcoming step routes to a
+ * different provider/model than the last logged request header. Shared by both
+ * installers: 0.2.1 hands the selection through `selection.assembled` after
+ * the assembly waterfall, while 0.3 puts the fixed selection directly on the
+ * `agent/pre-step` payload.
+ */
+function installModelSwitchNotice(
+  agentCtx: ScopedEventContext,
+  resolveSelection: (payload: PreStepPayload) => HostModelSelection | undefined,
+): () => void {
+  return agentCtx.on('agent/pre-step', async (...args: never[]) => {
+    const payload = args[0] as unknown as PreStepPayload
+    const next = args[1] as unknown as () => Promise<PreStepDecision>
+    const decision = await next()
+    if (decision?.kind === 'reject' || payload.signal?.aborted === true) return decision
+    const messages = decision?.messages ?? []
+    // The host skips an empty first step and an emptied offered continuation.
+    if (messages.length === 0 && (payload.step === 1 || (payload.messages?.length ?? 0) > 0)) return decision
+    const selected = resolveSelection(payload)
+    const previous = payload.agent?.session.requestHeader?.()?.config
+    if (selected === undefined || previous === undefined) return decision
+    if (previous.provider === selected.provider && previous.model === selected.model) return decision
+    const from = previous.provider === selected.provider ? previous.model : `${previous.provider}/${previous.model}`
+    const to = previous.provider === selected.provider ? selected.model : `${selected.provider}/${selected.model}`
+    const notice = {
+      id: randomUUID(),
+      role: 'user',
+      content: [{
+        type: 'text',
+        text: `[model changed: assistant turns above this point were generated by ${from}; the session continues with ${to}]`,
+      }],
+      source: {
+        kind: 'model-selection',
+        form: 'notice',
+        summary: `${from} → ${to}`,
+      },
+    }
+    // dsh 0.3 places the notice before any context snapshot; 0.2.1 appended
+    // it at the tail. Preserve that placement so the same code fits both.
+    const snapshot = messages.findIndex(message => {
+      const source = (message as { readonly source?: { readonly form?: unknown } }).source
+      return source?.form === 'snapshot'
+    })
+    const at = snapshot === -1 ? messages.length : snapshot
+    return { ...decision, messages: [...messages.slice(0, at), notice, ...messages.slice(at)] }
+  }, { prepend: true })
+}
+
+/**
+ * Install the per-agent mutable selection for dsh 0.2.x, WITHOUT depending on
+ * a host-provided `installModelSelection` service (which dsh does not expose
+ * as a Cordis service).
  *
  * It registers three waterfall listeners on the agent's scoped Cordis context:
  * 1. `system-prompt/assemble` — snapshot the selected model and inject
@@ -159,17 +244,12 @@ export function createAgentModelSelection(fallback: SelectionFallback, effortOf?
  * 3. `agent/pre-step` — append the same durable model-switch notice dsh's
  *    native installer writes (R55-D7).
  *
- * Returns a disposer; when the agent context is disposed, its listeners die
- * with it, so callers may ignore the disposer.
+ * dsh 0.3 forbids step 2 (see {@link installNativeAgentModelSelection}), so
+ * the bridge only uses this installer when the Agent lacks the native
+ * `model.select()` API.
  */
 export function installAgentModelSelection(
-  agentCtx: {
-    on(
-      event: string,
-      listener: (...args: never[]) => unknown,
-      options?: { readonly prepend?: boolean },
-    ): () => void
-  },
+  agentCtx: ScopedEventContext,
   selection: AgentModelSelection,
 ): () => void {
   const disposeAssembly = agentCtx.on('system-prompt/assemble', async (...args: never[]) => {
@@ -200,51 +280,84 @@ export function installAgentModelSelection(
       ...(selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort }),
     }
   })
-  // R55-D7: keep the local installer in step with dsh's installModelSelection:
-  // a provider/model change appends the same durable user-role notice. The
-  // notice is intentionally route-only; an effort-only change adds no notice.
-  const disposeNotice = agentCtx.on('agent/pre-step', async (...args: never[]) => {
-    const payload = args[0] as unknown as {
-      readonly agent: { readonly session: Pick<HostSession, 'requestHeader'> }
-      readonly messages: readonly unknown[]
-      readonly signal?: { readonly aborted?: boolean }
-      readonly step: number
-    }
-    const next = args[1] as unknown as () => Promise<{
-      readonly kind?: string
-      readonly messages?: readonly unknown[]
-    }>
-    const decision = await next()
-    if (decision?.kind === 'reject' || payload.signal?.aborted === true) return decision
-    const messages = decision?.messages ?? []
-    // The host skips an empty first step and an emptied offered continuation.
-    if (messages.length === 0 && (payload.step === 1 || payload.messages.length > 0)) return decision
-    const selected = selection.assembled as HostModelSelection | undefined
-    const previous = payload.agent.session.requestHeader?.()?.config
-    if (selected === undefined || previous === undefined) return decision
-    if (previous.provider === selected.provider && previous.model === selected.model) return decision
-    const from = previous.provider === selected.provider ? previous.model : `${previous.provider}/${previous.model}`
-    const to = selected.provider === previous.provider ? selected.model : `${selected.provider}/${selected.model}`
-    const notice = {
-      id: randomUUID(),
-      role: 'user',
-      content: [{
-        type: 'text',
-        text: `[model changed: assistant turns above this point were generated by ${from}; the session continues with ${to}]`,
-      }],
-      source: {
-        kind: 'model-selection',
-        form: 'notice',
-        summary: `${from} → ${to}`,
-      },
-    }
-    return { ...decision, messages: [...messages, notice] }
-  }, { prepend: true })
+  const disposeNotice = installModelSwitchNotice(
+    agentCtx,
+    payload => payload.modelSelection ?? selection.assembled as HostModelSelection | undefined,
+  )
   return () => {
     disposeAssembly()
     disposeRequest()
     disposeNotice()
   }
+}
+
+/**
+ * Install the dsh 0.3+ scoped behaviour around Agent-owned model selection.
+ * Routing/effort now happens only through `agent.model.select()` (called by
+ * the bridge), so this installer deliberately does NOT touch `agent/request`.
+ * It only adds the same durable model-switch notice the host's
+ * `installModelSelection(agentCtx)` adds; dsh 0.3's loop passes the step's
+ * fixed `modelSelection` on the pre-step payload.
+ */
+export function installNativeAgentModelSelection(
+  agentCtx: ScopedEventContext,
+  selection: AgentModelSelection,
+): () => void {
+  return installModelSwitchNotice(
+    agentCtx,
+    payload => payload.modelSelection ?? selection.current,
+  )
+}
+
+/**
+ * Push the channel-side selection into a dsh 0.3 Agent's durable model state.
+ *
+ * - A `/model` pin always wins and is written through `agent.model.select()`.
+ * - An explicit effort command passes `force: true`, including when clearing
+ *   back to `default`, so the host does not keep a stale recorded effort.
+ * - Otherwise only a configured per-model effort preference is applied; an
+ *   untouched session keeps the host's own recorded last-used/options route.
+ * @returns true when the host accepted a selection write.
+ */
+export function applyNativeAgentModelSelection(
+  agent: { readonly model?: HostAgentModel },
+  selection: AgentModelSelection,
+  options?: { readonly force?: boolean },
+): boolean {
+  const model = agent.model
+  if (model === undefined || typeof model.select !== 'function' || typeof model.current !== 'function') return false
+  const actual = model.current()
+  const force = options?.force === true
+  let desired: HostModelSelection | undefined
+  if (selection.pinned) {
+    // A pin owns the complete selection; `current` already composes any
+    // per-model effort preference onto it.
+    desired = selection.current
+  } else if (force) {
+    // Explicit `/model effort` (including clearing to default): keep the
+    // host's current route but rebuild effort from the channel preference
+    // table alone, so a stale recorded effort cannot survive the reset.
+    const route = actual === undefined
+      ? selection.current
+      : { provider: actual.provider, model: actual.model }
+    desired = selection.compose(route)
+  } else {
+    if (actual === undefined) return false
+    const route = { provider: actual.provider, model: actual.model }
+    if (!selection.hasEffortPreference(route)) return false
+    desired = selection.compose(route)
+  }
+  if (desired === undefined) return false
+  if (
+    actual !== undefined
+    && actual.provider === desired.provider
+    && actual.model === desired.model
+    && actual.reasoningEffort === desired.reasoningEffort
+  ) {
+    return false
+  }
+  model.select(desired)
+  return true
 }
 
 /** What `/status` should show about the model, plus where it came from. */

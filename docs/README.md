@@ -2,7 +2,7 @@
 
 > feishu4dsh 的用户面文档索引。命名规范：固定文档用英文名。
 
-> **当前兼容版本**：dsh `>= 0.2.1-rc.2`（Cordis `^4.0.1`，飞书 SDK `^1.73.0`；0.1.5 及以下使用旧 preset/settings 机制，不可用）。
+> **当前兼容版本**：dsh `>= 0.2.1-rc.2`（Cordis `^4.0.1`，飞书 SDK `^1.73.0`）；同一发布包已前瞻适配 dsh `0.3.0-rc.2`（Agent 自持 model 选择、实时 assistant-stream、0.3 preset 工具面）。0.1.5 及以下使用旧 preset/settings 机制，不可用。
 
 ## 文档索引
 

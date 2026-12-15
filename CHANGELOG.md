@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.28.0 (2026-12-15)
+
+**dsh 0.3.0-rc.2 前瞻适配 + 发布前收口（本机宿主仍为 0.2.1-rc.2）**
+
+- 模型选择双代适配：dsh 0.3 检测到 `agent.model.current()/select()` 时，`/model` 与 `/model effort`
+  直接写入 Agent 自有选择，不再注册会被 0.3 固定路由校验拒绝的 `agent/request` 覆盖；0.2.1 继续走本地瀑布。
+  宿主拒绝写入时回滚 pin 并按失败回执，`/status` 优先显示 Agent 记录的下一步选择（pre-turn pending 不再误标默认）。
+- 实时流式适配：消费 `agent/assistant-stream` 帧渲染正文/思考增量，并与 `session/event` 共用串行队列；
+  旧 `assistant/chunk` 仅保留为历史日志/夹具兼容。实时 usage 帧不再累加，避免与 `assistant/message.usage` 双计。
+- bundle patch / preset 对账：`tool-subagent` 同带 `modelSelectionSettings`（0.2.1）与
+  `modelSelection`/`modelDiscovery`（0.3），清理两代均不支持的 `backgroundMode`。
+- **R80 A1（0.2.1 回归修复）**：恢复 host 层 `tool-subagent-list-agents` 的无条件 disable（并声明本包插件名），
+  `list_agents` 重新不会泄漏进任何会话（含 `minimal`）；另加一条代际条件 insert
+  `feishu4dsh-tool-subagent-list-agents`，其 `!!js` 同时读 `ctx.dshVersion` 与
+  `ctx.listAgentsPluginAvailable`——≤0.2 与未知宿主一律不挂载，≥0.3 仅在宿主 manifest 确实导出
+  `./list-agents` 时挂载（dsh 0.3.0-rc.2 已删除该导出，故仍不挂载；未来恢复则自动补回能力，无需改 bundle）。
+  代价是 0.3 组合保留**一条**已知告警 `patch: entry "tool-subagent-list-agents" not found`
+  （disable 落空，与历史上 `tool-ralph` 同类：不影响启动、组合结果与工具面），口径见
+  `docs/COMPATIBILITY.md` §7.1 与 `docs/TROUBLESHOOTING.md` §11。
+- 宿主代际探测：`runtime.apply()` 把 dsh 版本与该版本宿主的 `list-agents` 导出能力两键写入根上下文
+  （`detectDshVersion`：`$FEISHU4DSH_DSH_VERSION` → profile 依赖图 → 本包依赖图 → 全局安装位置；
+  `hostExportsListAgents` 只认与所报版本同一份宿主 manifest，可用 `$FEISHU4DSH_LIST_AGENTS_AVAILABLE` 覆盖）；
+  非 semver 值拒绝并提示，任一解析失败时代际表达式走 fail-closed 分支并提示一次。
+- 契约门禁：`host-contract` 支持 0.3 `dsh-session` 类型布局并校验 Agent model / assistant-stream /
+  list-agents 成对条目；`dsh-plugin-compat` 校验 patch 中每个 `@deepseek-ai/*` 包/子路径可在真实宿主解析
+  （0.3 上被禁的 `…/list-agents` 作为代际例外显式放行），并用**真实宿主** `applyEntryPatches`
+  断言 disable / name-mismatch / missing-target 三种语义。
+- **SHE 协同检查（2026-12-15 dsh 0.3.0-rc.2 升级 / dsh-web 下线）**：确认本轮 SHE 变更不改
+  `gateway.v1`、`@she/protocol 0.1.3`、`@she/client 0.1.4` 与 connector 公开契约——**无需改 adapter 代码、
+  无需为本次升级发版**；离线回归 11 files / 58 tests 通过。核查结论与待联调清单写入
+  `docs/COMPATIBILITY.md` §5（F1–F5）。顺带把源码注释里指向宿主入口的措辞中性化（不再以
+  `dsh-web` 作为 runtime 名称出现）；文档中保留的 `dsh-web-app` 均指 dsh 官方 bundle 包名，与被下线的服务无关。
+- 版本：`0.27.3 → 0.28.0`（双代模型路由 + 实时流式属行为增强）；发布 tag `connector-v0.28.0`，
+  `compatibility.json` 兼容矩阵新增 0.28.0 行并把 0.27.3 标为 superseded。
+- 验证：`tsc -b` ✓；本机 0.2.1 与 0.3.0-rc.2 包树各 **57 files / 579 tests** ✓；
+  0.2.1 `--dump-config` 零告警、0.3 仅上述一条已知告警。本机全局 dsh 与 `~/feishu4dsh` 部署副本未改动，
+  0.3 真机回归待宿主机升级后执行。
+
 ## 0.27.3 (2026-12-11)
 
 **修复 connector release 打包缺陷**

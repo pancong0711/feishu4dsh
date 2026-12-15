@@ -24,9 +24,9 @@ import {
   CARD_STREAM_MAX_CHARS, CARD_ROLLOVER_MIN_CHARS, CARD_ROLLOVER_MIN_INTERVAL_MS, REASONING_PANEL_MAX_CHARS,
   type CardActionPayload, type MenuActionPayload, type QuestionActionPayload,
 } from './cards.js'
-import type { HostAgentCancelCause, HostAgentHandle, HostAgentOptions, HostAgentPresets, HostAgentRegistry, HostApprovalOutcome, HostApprovalRequest, HostAttachments, HostCommands, HostContentBlock, HostDefaultModel, HostInstallModelSelection, HostLlm, HostModelSelection, HostQuestionAnswer, HostQuestionAnswerItem, HostQuestionItem, HostQuestionRequest, HostReasoningCapability, HostSession, HostSessionEvent, HostSessionObservation, HostSessionQuery, HostTools, HostWorkspace, HostWorkspaceRegistry, AssistantMessageData, TokenUsageData } from './host.js'
+import type { HostAgent, HostAgentCancelCause, HostAgentHandle, HostAgentModel, HostAgentOptions, HostAgentPresets, HostAgentRegistry, HostAgentSetup, HostAssistantStreamFrame, HostApprovalOutcome, HostApprovalRequest, HostAttachments, HostCommands, HostContentBlock, HostDefaultModel, HostInstallModelSelection, HostLlm, HostModelSelection, HostQuestionAnswer, HostQuestionAnswerItem, HostQuestionItem, HostQuestionRequest, HostReasoningCapability, HostSession, HostSessionEvent, HostSessionObservation, HostSessionQuery, HostTools, HostWorkspace, HostWorkspaceRegistry, AssistantMessageData, TokenUsageData } from './host.js'
 import { assistantText, hookCancel, releaseObservation, sessionEvents, TURN_END_COMPLETED, isAssistantChunkEvent, isAssistantMessageEvent, isStepStartEvent, isToolCallEvent, isTurnEndEvent, isTurnStartEvent, isUserMessageEvent, turnErrorDetail } from './host.js'
-import { EFFORT_LEVELS, installAgentModelSelection, createAgentModelSelection, defaultSelectionOf, displayedModelOf, parseModelTarget, readLoggedRoute, type AgentModelSelection, type ModelDisplay } from './model-selection.js'
+import { EFFORT_LEVELS, applyNativeAgentModelSelection, installAgentModelSelection, installNativeAgentModelSelection, createAgentModelSelection, defaultSelectionOf, displayedModelOf, formatSelection, parseModelTarget, readLoggedRoute, type AgentModelSelection, type ModelDisplay } from './model-selection.js'
 import { readOutboundFile, sendFileTool, storeInboundFile, type OutboundFile, type SendFilePorts } from './files.js'
 import { accumulateSessionUsage, emptySessionUsage, hasSessionUsage, statsOfEvents, type SessionUsage } from './session-stats.js'
 import {
@@ -2279,7 +2279,7 @@ async function createSessionHandle(
   sessionId: string,
   preset: string,
   agentOptions: HostAgentOptions,
-  setup: (agentCtx: Context) => Promise<void>,
+  setup: HostAgentSetup,
 ): Promise<HostAgentHandle> {
   return env.host.agents.create({
     sessionId,
@@ -2379,7 +2379,7 @@ async function healCreateByGenerationAdvance(
   agentKey: string,
   preset: string,
   agentOptions: HostAgentOptions,
-  setup: (agentCtx: Context) => Promise<void>,
+  setup: HostAgentSetup,
 ): Promise<{ handle: HostAgentHandle; sessionId: string; generation: number }> {
   let lastError: unknown
   for (let attempt = 0; attempt < SESSION_HEAL_MAX_RETRIES; attempt++) {
@@ -2536,8 +2536,8 @@ function resolveBindingOf(state: BridgeState, sessionId: string): ChatBinding | 
  *   the turn loudly instead of yielding a half-composed session.
  * @returns the setup callback the agent registry consumes.
  */
-function composeSetup(env: BridgeEnv, state: BridgeState, binding: ChatBinding, preset: string): (agentCtx: Context) => Promise<void> {
-  return async (agentCtx: Context) => {
+function composeSetup(env: BridgeEnv, state: BridgeState, binding: ChatBinding, preset: string): HostAgentSetup {
+  return async (agentCtx: Context, agent?: HostAgent) => {
     // R38: the preset layer goes in FIRST — nearest scope wins over the
     // channel registrations below (web composeAgent order). The service is
     // optional: a host/entry without the agent-presets roster (pre 0.1.5-rc.1)
@@ -2546,7 +2546,7 @@ function composeSetup(env: BridgeEnv, state: BridgeState, binding: ChatBinding, 
     if (preset !== '' && presets !== undefined && typeof presets.mount === 'function') {
       await presets.mount(agentCtx, preset)
     }
-    installModelSelectionForAgent(env, state, binding, agentCtx)
+    installModelSelectionForAgent(env, state, binding, agentCtx, agent)
     const tools = agentCtx.get('tools') as HostTools | undefined
     if (env.config.sendFiles && tools !== undefined && typeof tools.register === 'function') {
       const ports: SendFilePorts = {
@@ -2569,10 +2569,10 @@ function composeSetup(env: BridgeEnv, state: BridgeState, binding: ChatBinding, 
 
 /**
  * Install the per-agent mutable model selection through the host's
- * `installModelSelection` (the web/headless `selectionFor` mechanism) and keep
- * it in bridge state for `/status` and `/model`. A host without the service —
- * an older dsh — is skipped silently: switching degrades to "unsupported"
- * while every other feature keeps working.
+ * `installModelSelection` (the mechanism dsh's own session entry points use) and
+ * keep it in bridge state for `/status` and `/model`. A host without the
+ * service — an older dsh — is skipped silently: switching degrades to
+ * "unsupported" while every other feature keeps working.
  */
 /**
  * Get (or lazily create) the mutable model selection for a chat's current
@@ -2596,22 +2596,48 @@ function ensureSelection(env: BridgeEnv, state: BridgeState, binding: ChatBindin
   return selection
 }
 
-function installModelSelectionForAgent(env: BridgeEnv, state: BridgeState, binding: ChatBinding, agentCtx: Context): void {
+/**
+ * Whether the live Agent exposes dsh 0.3's agent-owned model API. On that
+ * generation the host captures the step's selection BEFORE prompt assembly
+ * and rejects any `agent/request` override, so the bridge must write through
+ * `agent.model.select()` and must not install the 0.2.x routing waterfall.
+ */
+function hasNativeModelSelection(agent: HostAgent | undefined): agent is HostAgent & { readonly model: HostAgentModel } {
+  const model = agent?.model
+  return model !== undefined
+    && typeof model.current === 'function'
+    && typeof model.select === 'function'
+}
+
+function installModelSelectionForAgent(
+  env: BridgeEnv,
+  state: BridgeState,
+  binding: ChatBinding,
+  agentCtx: Context,
+  agent?: HostAgent,
+): void {
   const agentKey = currentAgentKey(binding)
   const selection = ensureSelection(env, state, binding)
-  const install = env.host.get('installModelSelection') as HostInstallModelSelection | undefined
   try {
-    if (typeof install === 'function') {
-      install(agentCtx, selection)
-    } else if (typeof (agentCtx as { on?: unknown }).on === 'function') {
-      // Production dsh does NOT expose installModelSelection as a Cordis
-      // service; install the two waterfall listeners directly on the agent
-      // context, matching the Web/headless behavior.
-      installAgentModelSelection(agentCtx, selection)
+    if (hasNativeModelSelection(agent)) {
+      // dsh 0.3: routing is Agent-owned. Write any pre-existing pin/effort
+      // preference before publication, then only add the switch notice.
+      applyNativeAgentModelSelection(agent, selection)
+      installNativeAgentModelSelection(agentCtx, selection)
     } else {
-      env.report('feishu4dsh: installModelSelection skipped (no agentCtx.on)')
-      state.selections.delete(agentKey)
-      return
+      const install = env.host.get('installModelSelection') as HostInstallModelSelection | undefined
+      if (typeof install === 'function') {
+        install(agentCtx, selection)
+      } else if (typeof (agentCtx as { on?: unknown }).on === 'function') {
+        // Production dsh 0.2.x does NOT expose installModelSelection as a
+        // Cordis service; install the waterfall listeners directly on the
+        // agent context, matching what the host entry points do internally.
+        installAgentModelSelection(agentCtx, selection)
+      } else {
+        env.report('feishu4dsh: installModelSelection skipped (no agentCtx.on)')
+        state.selections.delete(agentKey)
+        return
+      }
     }
   } catch (error) {
     env.report(`feishu4dsh: installModelSelection failed: ${describeError(error)}`)
@@ -2619,6 +2645,32 @@ function installModelSelectionForAgent(env: BridgeEnv, state: BridgeState, bindi
     return
   }
   state.selections.set(agentKey, selection)
+}
+
+/**
+ * Push a live bridge-side model/effort change into a dsh 0.3 Agent. Older
+ * hosts need nothing here: their mutable selection object is read by the
+ * scoped waterfall installed at agent creation.
+ */
+function syncNativeModelSelection(
+  env: BridgeEnv,
+  state: BridgeState,
+  binding: ChatBinding,
+  options?: { readonly force?: boolean },
+): string | undefined {
+  const agentKey = currentAgentKey(binding)
+  const selection = state.selections.get(agentKey)
+  const entry = state.ledger.get(agentKey)
+  if (selection === undefined || entry === undefined) return undefined
+  if (!hasNativeModelSelection(entry.handle.agent)) return undefined
+  try {
+    applyNativeAgentModelSelection(entry.handle.agent, selection, options)
+    return undefined
+  } catch (error) {
+    const detail = describeError(error)
+    env.report(`feishu4dsh: agent.model.select failed: ${detail}`)
+    return detail
+  }
 }
 
 /** The installed mutable selection for a chat's CURRENT agent, if any. */
@@ -3463,6 +3515,80 @@ function wireSessionEvents(env: BridgeEnv, state: BridgeState): void {
   env.host.on('session/event', (...args: unknown[]) => {
     void renderSessionEvent(env, state, args[0] as HostSession, args[1] as HostSessionEvent)
   })
+  // dsh 0.2.1/0.3 publish live assistant text/reasoning through
+  // `agent/assistant-stream`; committed `session/event` only carries the
+  // assembled `assistant/message` (the legacy `assistant/chunk` log event was
+  // removed before 0.2.1). Without this listener the channel still delivers
+  // the final answer but loses progressive streaming and the live reasoning
+  // panel. Chunks are process-local frames, so route them onto the same
+  // serialized render queue as durable events to preserve turn ordering.
+  env.host.on('agent/assistant-stream', (...args: unknown[]) => {
+    const payload = args[0] as { readonly agent?: HostAgent; readonly frame?: HostAssistantStreamFrame }
+    const agent = payload.agent
+    const frame = payload.frame
+    if (agent === undefined || frame?.type !== 'chunk') return
+    // Text/reasoning deltas affect the reply surface; usage chunks are
+    // intentionally ignored because the committed `assistant/message` carries
+    // the authoritative per-step TokenUsage (counting both would double it).
+    if (frame.chunk.type !== 'text-delta' && frame.chunk.type !== 'reasoning-delta') return
+    const scopeKey = state.sessionScopes.get(agent.session.id)
+    if (scopeKey === undefined) return
+    void enqueueRender(env, state, scopeKey, async () => {
+      const binding = state.chats.get(scopeKey)
+      if (binding === undefined) return
+      const currentSessionId = state.ledger.get(currentAgentKey(binding))?.sessionId
+      if (agent.session.id !== currentSessionId) return
+      await renderAssistantChunk(env, state, binding, scopeKey, binding.turn, frame.chunk)
+    })
+  })
+}
+
+/**
+ * Fold one assistant delta into the chat surface. Shared by the live
+ * `agent/assistant-stream` path (dsh 0.2.1+) and the legacy `assistant/chunk`
+ * session-event path kept for pre-0.2.1 logs/fixtures.
+ */
+async function renderAssistantChunk(
+  env: BridgeEnv,
+  state: BridgeState,
+  binding: ChatBinding,
+  scopeKey: string,
+  turn: number,
+  chunk: { readonly type: string; readonly text?: string; readonly usage?: TokenUsageData },
+): Promise<void> {
+  if (chunk.type === 'usage' && chunk.usage !== undefined) {
+    if (binding.turnUsage === undefined) binding.turnUsage = emptySessionUsage()
+    accumulateSessionUsage(binding.turnUsage, chunk.usage)
+    return
+  }
+  if (chunk.type === 'reasoning-delta' && chunk.text !== undefined && chunk.text !== '') {
+    // R36: reasoning never reaches the body — no buffer, no
+    // `streamedTurns`. Stage one counts it and pushes a live process line;
+    // stage two additionally hands the TEXT to the card's reasoning panel
+    // (which is a different region of the same card, not the body).
+    const status = binding.processStatus
+    if (status !== undefined) {
+      status.reasoningChars += chunk.text.length
+      if (reasoningPanelEnabled(env, state, binding)) {
+        status.reasoningText += chunk.text
+        await showReasoningPanel(env, state, binding, status)
+      } else {
+        await showProcessStatus(env, state, binding, status)
+      }
+    }
+    return
+  }
+  if (chunk.type !== 'text-delta' || chunk.text === undefined || chunk.text === '') return
+  // R46: capture the compaction turn's summary text as it streams.
+  const compaction = state.pendingCompactions.get(scopeKey)
+  if (compaction !== undefined && compaction.turn === turn) {
+    compaction.text += chunk.text
+    compaction.sawChunks = true
+  }
+  safeOpenStream(env, state, binding)
+  state.streamedTurns.add(binding)
+  binding.turnHasOutput = true
+  await binding.stream?.append(chunk.text)
 }
 
 /**
@@ -3613,40 +3739,7 @@ async function renderScopeEvent(env: BridgeEnv, state: BridgeState, scopeKey: st
   }
 
   if (isAssistantChunkEvent(event)) {
-    const chunk = event.data.chunk
-    if (chunk.type === 'usage' && chunk.usage !== undefined) {
-      if (binding.turnUsage === undefined) binding.turnUsage = emptySessionUsage()
-      accumulateSessionUsage(binding.turnUsage, chunk.usage)
-      return
-    }
-    if (chunk.type === 'reasoning-delta' && chunk.text !== undefined && chunk.text !== '') {
-      // R36: reasoning never reaches the body — no buffer, no
-      // `streamedTurns`. Stage one counts it and pushes a live process line;
-      // stage two additionally hands the TEXT to the card's reasoning panel
-      // (which is a different region of the same card, not the body).
-      const status = binding.processStatus
-      if (status !== undefined) {
-        status.reasoningChars += chunk.text.length
-        if (reasoningPanelEnabled(env, state, binding)) {
-          status.reasoningText += chunk.text
-          await showReasoningPanel(env, state, binding, status)
-        } else {
-          await showProcessStatus(env, state, binding, status)
-        }
-      }
-      return
-    }
-    if (chunk.type !== 'text-delta' || chunk.text === undefined || chunk.text === '') return
-    // R46: capture the compaction turn's summary text as it streams.
-    const compaction = state.pendingCompactions.get(scopeKey)
-    if (compaction !== undefined && compaction.turn === event.data.turn) {
-      compaction.text += chunk.text
-      compaction.sawChunks = true
-    }
-    safeOpenStream(env, state, binding)
-    state.streamedTurns.add(binding)
-    binding.turnHasOutput = true
-    await binding.stream?.append(chunk.text)
+    await renderAssistantChunk(env, state, binding, scopeKey, event.data.turn, event.data.chunk)
     return
   }
 
@@ -4630,27 +4723,71 @@ async function supportedEffortsOf(env: BridgeEnv, effective: HostModelSelection)
   }
 }
 
+/** Read dsh 0.3's agent-owned current selection without letting a fault break `/status`. */
+function hostModelSelectionOf(agent: HostAgent | undefined): HostModelSelection | undefined {
+  const model = agent?.model
+  if (model === undefined || typeof model.current !== 'function') return undefined
+  try {
+    return model.current()
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * What `/status` (and a bare `/model`) should show: the pinned `/model` choice
- * first, then what this session actually ran last from its request header,
- * then the deployment default — tagged when it is merely "no turn yet".
+ * first, then the host Agent's recorded next-step selection on dsh 0.3, then
+ * what this session actually ran last from its request header, then the
+ * deployment default — tagged when it is merely "no turn yet".
  */
 function resolveDisplayedModel(env: BridgeEnv, state: BridgeState, binding: ChatBinding): ModelDisplay | undefined {
   const agentKey = currentAgentKey(binding)
   const entry = state.ledger.get(agentKey)
+  const selection = state.selections.get(agentKey)
+  // dsh 0.3 records pending model selections as `model/selection` events that
+  // the host's AgentModel folds before the next request. Prefer that true
+  // next-step choice unless the channel has its own pin.
+  if (selection?.pinned !== true) {
+    const hostCurrent = hostModelSelectionOf(entry?.handle.agent)
+    const text = hostCurrent === undefined ? undefined : formatSelection(hostCurrent)
+    if (text !== undefined) {
+      let isDefaultNotStarted = false
+      const session = entry?.handle.agent.session
+      if (typeof session?.requestHeader === 'function') {
+        try {
+          // Only a no-turn session still showing the deployment default earns
+          // the “default, not started” tag. A dsh 0.3 pending `model/selection`
+          // can exist before the first request header and is NOT the default.
+          const defaults = advertisedDefaultSelection(env)
+          const sameAsDefault = defaults !== undefined
+            && hostCurrent?.provider === defaults.provider
+            && hostCurrent.model === defaults.model
+          isDefaultNotStarted = session.requestHeader()?.config === undefined && sameAsDefault
+        } catch {
+          isDefaultNotStarted = false
+        }
+      }
+      return { text, isDefaultNotStarted }
+    }
+  }
   return displayedModelOf(
-    state.selections.get(agentKey),
+    selection,
     entry === undefined ? undefined : entry.handle.agent.session,
     advertisedDefaultSelection(env),
   )
 }
 
-/** The session's effective provider/model right now: pin → session log → default. */
+/** The session's effective provider/model right now: pin → host selection → session log → default. */
 function effectiveSessionSelection(env: BridgeEnv, state: BridgeState, binding: ChatBinding): HostModelSelection | undefined {
   const agentKey = currentAgentKey(binding)
   const pinned = state.selections.get(agentKey)?.current
   if (pinned !== undefined) return pinned
   const entry = state.ledger.get(agentKey)
+  const hostCurrent = hostModelSelectionOf(entry?.handle.agent)
+  // Keep route identity only: a transient effort in the host's last request
+  // must not be persisted by `/model default`, and `/model effort` owns the
+  // preference table as the sole source of effort.
+  if (hostCurrent !== undefined) return { provider: hostCurrent.provider, model: hostCurrent.model }
   const logged = readLoggedRoute(entry === undefined ? undefined : entry.handle.agent.session)
   return logged ?? advertisedDefaultSelection(env)
 }
@@ -4788,7 +4925,17 @@ async function applyModelSelection(env: BridgeEnv, state: BridgeState, binding: 
     }
     selection = ensureSelection(env, state, binding)
   }
+  const previousPin = selection.pinned ? selection.current : undefined
   selection.current = target
+  // dsh 0.3: record the choice through the Agent's own durable selection API.
+  // Older hosts had the mutable object wired into their waterfall at setup.
+  // A host rejection must not be reported as a successful switch.
+  const syncError = syncNativeModelSelection(env, state, binding)
+  if (syncError !== undefined) {
+    selection.current = previousPin
+    await safeSend(env, chatId, copy.turnFailed(syncError), replyTo)
+    return
+  }
   // R33 auto-learn: the picker list grows with real usage (dedup, capped).
   const learned = `${target.provider}/${target.model}`
   if (addModelCatalogEntry(env, state, learned) === 'full') {
@@ -4875,6 +5022,11 @@ async function cmdModelEffort(
     state.modelEfforts[modelKey] = level
   }
 
+  // dsh 0.3: effort changes must also land in the Agent's fixed step
+  // selection. `force` covers clearing back to `default` (select without an
+  // effort) instead of leaving the previously recorded effort in place.
+  const selectionSyncError = syncNativeModelSelection(env, state, binding, { force: true })
+
   let persisted = false
   let persistenceError: string | undefined
   if (env.hooks.onModelEffortsChange === undefined) {
@@ -4893,12 +5045,13 @@ async function cmdModelEffort(
     + ` (persisted=${persisted ? 'yes' : 'no'}${persistenceError === undefined ? '' : `: ${persistenceError}`})`,
   )
   const confirmation = level === 'default' ? copy.effortCleared(modelKey) : copy.effortSet(level, modelKey)
+  const selectionWarning = selectionSyncError === undefined ? '' : `\n${copy.turnFailed(selectionSyncError)}`
   await safeSend(
     env,
     chatId,
     // R39 (RC3): name the exact provider/model key — the preference binds to
     // THIS model form, and a same-name model on another provider has its own.
-    persisted ? confirmation : `${confirmation}\n${copy.effortPersistenceWarning}`,
+    (persisted ? confirmation : `${confirmation}\n${copy.effortPersistenceWarning}`) + selectionWarning,
     replyTo,
   )
 }

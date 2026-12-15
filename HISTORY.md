@@ -17,6 +17,7 @@
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
+| 0.28.0 | 2026-12-15 | **dsh 0.3 双代适配（前瞻）**：Agent 自持 `model.current()/select()` 写入路径 + `agent/assistant-stream` 实时渲染；`list_agents` 改为「无条件 disable + 代际条件 insert」成对口径（修 0.2.1 泄漏、0.3 零挂载缺失子路径）；宿主版本/能力探测与契约门禁（真实 `applyEntryPatches` + 0.3 `.d.ts`）；57 files / 579 tests |
 | 0.27.3 | 2026-12-11 | **修复发布打包**：tarball 纳入 `lib/`；checksum 去除临时绝对路径；新增强制构建/打包脚本；撤回 0.27.2 资产 |
 | 0.27.2 | 2026-12-10 | **合并发布**：SHE 审批接入 + SHE packages 0.1.4 + DingTalk 0.26.2/0.26.3 可靠性/文件发送/网络加固；发布快照不回退远端已有能力；57 files / 552 tests |
 | 0.27.1 | 2026-12-10 | **SHE 正式 packages 0.1.4**：protocol 0.1.3 / client 0.1.4；approval 类型收敛为公开 re-export，approval client 迁移到官方 signed actor API；task-level approval.resolved 作为 immediate event；审批提交树 52 files / 520 tests |

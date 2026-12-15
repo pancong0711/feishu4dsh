@@ -4,8 +4,469 @@
  */
 
 import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { Config, resolveConfig, hasChannelCredentials } from './config.js'
+
+/* ------------------------------------------------------------------ */
+/* Host-generation detection (R80 A1)                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Context key this plugin publishes the detected dsh version under. The bundle
+ * patch's generation-gated `!!js` expression reads exactly this key.
+ */
+export const DSH_VERSION_KEY = 'dshVersion'
+
+/** The patch entry id carrying the R80 A1 generation gate. */
+const LIST_AGENTS_ROW_ID = 'feishu4dsh-tool-subagent-list-agents'
+
+/** Test/tool override for {@link hostExportsListAgents} (`undefined` = probe). */
+let listAgentsCapabilityOverride: boolean | undefined
+
+/**
+ * Read `$FEISHU4DSH_LIST_AGENTS_AVAILABLE` into the module-level override. An
+ * explicit `false` makes the host answer "no `./list-agents` export" regardless
+ * of any manifest, so the ≥0.3 branch can be exercised on a machine that still
+ * runs 0.2.x; anything else (unset, unparseable) falls back to probing.
+ * @returns void
+ */
+function readListAgentsCapabilityOverride(): string | undefined {
+  const raw = process.env.FEISHU4DSH_LIST_AGENTS_AVAILABLE?.trim().toLowerCase()
+  if (raw === 'false') {
+    listAgentsCapabilityOverride = false
+    return undefined
+  }
+  if (raw === 'true') {
+    listAgentsCapabilityOverride = true
+    return undefined
+  }
+  listAgentsCapabilityOverride = undefined
+  // Unusable value: report it to the caller instead of touching `internals`
+  // (these helpers can legitimately run during module initialization, before
+  // that const is initialized).
+  return raw !== undefined && raw !== '' ? raw : undefined
+}
+
+/**
+ * Context key this plugin publishes the host's `list-agents` CAPABILITY under
+ * (boolean): whether the running host's `dsh-tool-subagent-control` manifest
+ * still exports `./list-agents`. The bundle patch's conditional insert reads it,
+ * so a host that dropped the subpath (dsh 0.3.0-rc.2) is never asked to mount a
+ * plugin that is not there.
+ */
+export const LIST_AGENTS_CAPABILITY_KEY = 'listAgentsPluginAvailable'
+
+/**
+ * Resolve the running dsh version so patch expressions can gate rows on the
+ * host GENERATION (dsh 0.2.x still ships the host-plane
+ * `tool-subagent-list-agents` row; dsh 0.3.0-rc.2 removed it along with the
+ * plugin's `./list-agents` export).
+ *
+ * Order, first hit wins:
+ * 1. `$FEISHU4DSH_DSH_VERSION` — an explicit operator/test declaration (the
+ *    plugin-prefixed name only: `DSH_VERSION` belongs to the host CLI and may
+ *    name a different install); a non-semver value is rejected with one console
+ *    line rather than trusted;
+ * 2. `$DSH_HOME/profiles/$DSH_PROFILE/node_modules/@deepseek-ai/dsh[-app-boot]`
+ *    — the profile's own view of the runtime that booted us (works for `link:`
+ *    installs, where a bare specifier cannot cross back to the host);
+ * 3. this module's dependency graph — covers a bundled install in which we
+ *    physically live inside the host tree;
+ * 4. the usual global-install locations.
+ * Unresolvable use stays undefined: the shipped gate then takes its
+ * fail-closed branch and {@link publishDshVersion} says so once. The value MUST
+ * stay a plain string — an object would make the comparison inside the
+ * expression throw.
+ * @returns the detected version, or undefined when no host manifest resolves.
+ */
+export function detectDshVersion(): string | undefined {
+  noteDetectionIssues()
+  return declaredDshVersion() ?? detectedHostVersion()
+}
+
+/** Collected environment problems from the most recent detection read. */
+let detectionIssues: string[] = []
+
+/**
+ * Record unusable environment overrides so {@link publishDshVersion} can report
+ * them ONCE through `internals.notify` — the detection helpers themselves must
+ * stay free of module-level side effects, since callers may reach them during
+ * module initialization.
+ * @returns void
+ */
+function noteDetectionIssues(): void {
+  const issues: string[] = []
+  const declared = process.env.FEISHU4DSH_DSH_VERSION?.trim()
+  if (declared !== undefined && declared !== '' && !/^\d+\.\d+\.\d+/.test(declared)) {
+    issues.push(`FEISHU4DSH_DSH_VERSION="${declared}" is not a semantic version; ignored`)
+  }
+  const capability = readListAgentsCapabilityOverride()
+  if (capability !== undefined) {
+    issues.push(`FEISHU4DSH_LIST_AGENTS_AVAILABLE="${capability}" is not true/false; falling back to manifest probing`)
+  }
+  detectionIssues = issues
+}
+
+/** Drain and return the pending detection warnings (called by apply/publish). */
+export function takeDetectionIssues(): string[] {
+  const issues = detectionIssues
+  detectionIssues = []
+  return issues
+}
+
+/**
+ * The `$FEISHU4DSH_DSH_VERSION` declaration, validated. Read on every call (no
+ * caching) so a test or launcher that changes the environment is honoured — and
+ * an invalid value reports once per read rather than silently pinning a wrong
+ * generation.
+ * @returns the declared semver, or undefined when unset/unusable.
+ */
+function declaredDshVersion(): string | undefined {
+  const declared = process.env.FEISHU4DSH_DSH_VERSION?.trim()
+  if (declared === undefined || declared === '') return undefined
+  // A non-semver declaration would make every later `!!js` comparison throw
+  // inside the Loader, so it is rejected; publishDshVersion reports it once.
+  return /^\d+\.\d+\.\d+/.test(declared) ? declared : undefined
+}
+
+/**
+ * The filesystem answer: which dsh copy this plugin resolves as its host,
+ * ignoring any declaration (the declaration lives in
+ * {@link declaredDshVersion}, and {@link detectDshVersion} composes the two).
+ * Also refreshes the capability probe's test/tool override so both answers come
+ * from one read (see {@link hostExportsListAgents}).
+ * @returns the on-disk host version, or undefined when none resolves.
+ */
+function detectedHostVersion(): string | undefined {
+  const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
+  const profile = process.env.DSH_PROFILE?.trim()
+  const manifests: string[] = []
+  if (profile !== undefined && profile !== '') {
+    const dir = join(home, 'profiles', profile, 'node_modules')
+    manifests.push(join(dir, '@deepseek-ai', 'dsh', 'package.json'))
+    manifests.push(join(dir, '@deepseek-ai', 'dsh-app-boot', 'package.json'))
+  }
+  for (const specifier of ['@deepseek-ai/dsh/package.json', '@deepseek-ai/dsh-app-boot/package.json']) {
+    try {
+      manifests.push(createRequire(import.meta.url).resolve(specifier))
+    } catch {
+      // Not visible from this install; the next candidate may still be.
+    }
+  }
+  manifests.push(join(homedir(), '.npm-global', 'lib', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
+  manifests.push('/usr/local/lib/node_modules/@deepseek-ai/dsh/package.json')
+  manifests.push('/usr/lib/node_modules/@deepseek-ai/dsh/package.json')
+  for (const file of manifests) {
+    try {
+      const manifest = JSON.parse(readFileSync(file, 'utf8')) as { name?: unknown; version?: unknown }
+      if ((manifest.name === '@deepseek-ai/dsh' || manifest.name === '@deepseek-ai/dsh-app-boot')
+        && typeof manifest.version === 'string'
+        && /^\d+\.\d+\.\d+/.test(manifest.version)) return manifest.version
+    } catch {
+      // Missing/unreadable manifests are simply not the host.
+    }
+  }
+  return undefined
+}
+
+/**
+ * Publish {@link DSH_VERSION_KEY} on the ROOT context as a plain string, so
+ * every descendant context — including the Loader contexts that evaluate entry
+ * `disabled` expressions — resolves it. Idempotent and never fatal.
+ * @param ctx - any context of the running application.
+ * @param override - an explicit semver to publish instead of auto-detection.
+ * @returns the published version, or undefined when none could be resolved.
+ */
+export function publishDshVersion(ctx: Context, override?: string): string | undefined {
+  const version = override !== undefined && /^\d+\.\d+\.\d+/.test(override) ? override : detectDshVersion()
+  for (const issue of takeDetectionIssues()) internals.notify(`feishu4dsh: ${issue}`)
+  if (version === undefined) return undefined
+  let published = false
+  try {
+    const root = ctx.root as Context & Record<string, unknown>
+    const existing = root[DSH_VERSION_KEY]
+    if (typeof existing === 'string') return existing
+    root[DSH_VERSION_KEY] = version
+    // Capability companion for the same gate, read after the version is known so
+    // the probe pairs with this exact runtime copy. Absent ⇒ fail closed.
+    root[LIST_AGENTS_CAPABILITY_KEY] = hostExportsListAgents()
+    published = typeof root[DSH_VERSION_KEY] === 'string'
+  } catch {
+    // A frozen/proxied root must never take the channel down with it.
+    published = false
+  }
+  if (!published) {
+    // Without the key the shipped gate takes its fail-closed branch; say so,
+    // because that branch is the one that keeps `list_agents` off the surface.
+    internals.notify(`feishu4dsh: could not publish ${DSH_VERSION_KEY}=${version}; patch generation gates fall back to their default branch`)
+  }
+  return version
+}
+
+/**
+ * Evaluate one loader-style `!!js` expression against a scope object — the same
+ * mechanism `@deepseek-ai/cordis-plugin-loader` uses for entry options
+ * (`with (ctx) { return eval(expr) }`). Exported for the compatibility spec.
+ * @param ctx - the scope the expression reads context values from.
+ * @param expr - the expression text.
+ * @returns the evaluated value.
+ */
+export function evaluateLoaderExpression(ctx: unknown, expr: string): unknown {
+  const evaluate = new Function('ctx', 'expr', 'with (ctx) { return eval(expr) }')
+  return evaluate(ctx, expr)
+}
+
+/** Plugin package root (the directory holding our package.json + cordis.patch.yml). */
+function packageRoot(): string {
+  return dirname(createRequire(import.meta.url).resolve('../package.json'))
+}
+
+/**
+ * Normalize one `!!js` scalar into its expression text. The loader dialect
+ * stores the scalar as `{ __jsExpr: <text> }`, so a quoted YAML scalar keeps
+ * its quotes INSIDE the value while a plain scalar does not; strip only the
+ * outer pair YAML would have consumed, leaving the expression verbatim.
+ */
+function unwrapJsExpr(text: string): string {
+  const trimmed = text.trim()
+  const single = /^'(.*)'$/.exec(trimmed)
+  if (single?.[1] !== undefined) return single[1]
+  const double = /^"(.*)"$/.exec(trimmed)
+  if (double?.[1] !== undefined) return double[1]
+  return trimmed
+}
+
+/**
+ * Every `!!js` `disabled` expression cordis.patch.yml ships, keyed by the entry
+ * id that carries it — read from the REAL patch file so a test can never drift
+ * from what composes. Covers top-level disable rows and conditional rows nested
+ * under `- insert:` (both are Loader entry options → `_resolveDisabled`).
+ * @returns a map of entry id → expression text.
+ */
+export function patchDisabledExpressions(): Map<string, string> {
+  const lines = readFileSync(join(packageRoot(), 'cordis.patch.yml'), 'utf8').split('\n')
+  const found = new Map<string, string>()
+  // Walk the patch line by line: an entry's id is the last `- id:` seen at that
+  // indentation, and a `disabled: !!js` scalar may CONTINUE on deeper-indented
+  // lines (YAML folds long expressions). Both top-level entries and rows nested
+  // under `- insert:` are Loader entry options → `_resolveDisabled`.
+  let topLevelId: string | undefined
+  let insertedId: string | undefined
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = String(lines[index])
+    const top = /^- id: (\S+)\s*$/.exec(line)
+    if (top !== null) {
+      topLevelId = String(top[1])
+      insertedId = undefined
+      continue
+    }
+    if (/^- insert:\s*$/.test(line)) {
+      topLevelId = undefined
+      insertedId = undefined
+      continue
+    }
+    const inserted = /^ {4}- id: (\S+)\s*$/.exec(line)
+    if (inserted !== null) {
+      insertedId = String(inserted[1])
+      continue
+    }
+    const disabled = /^( +)disabled: !!js (.*)$/.exec(line)
+    if (disabled === null) continue
+    const indent = String(disabled[1]).length
+    const owner = indent === 2 ? topLevelId : indent === 6 ? insertedId : undefined
+    if (owner === undefined) continue
+    const parts = [String(disabled[2])]
+    for (let next = index + 1; next < lines.length; next += 1) {
+      const follow = String(lines[next])
+      if (!new RegExp(`^ {${indent + 2}}\\S`).test(follow)) break
+      parts.push(follow.trim())
+    }
+    found.set(owner, unwrapJsExpr(parts.join(' ')))
+  }
+  return found
+}
+
+/**
+ * Standalone evaluation of one shipped generation gate.
+ * @param entryId - the patch entry id carrying the `!!js` disable expression.
+ * @param version - the dsh version to model, e.g. `0.2.1-rc.2`; undefined
+ *   models a composition that never published the key.
+ * @returns whether the shipped expression disables the row.
+ * @throws when the patch carries no `!!js` disable for that id.
+ */
+export function patchRowDisabledFor(
+  entryId: string,
+  version: string | undefined,
+  capabilities?: { readonly listAgentsPluginAvailable?: boolean },
+): boolean {
+  const expr = patchDisabledExpressions().get(entryId)
+  if (expr === undefined) throw new Error(`cordis.patch.yml: no '!!js' disabled expression for entry ${entryId}`)
+  const scope: Record<string, unknown> = {}
+  if (version !== undefined) scope[DSH_VERSION_KEY] = version
+  // Mirrors what `publishDshVersion` writes on a live root; an omitted value
+  // leaves the key ABSENT, which the shipped gate treats as "cannot provide".
+  if (capabilities?.listAgentsPluginAvailable !== undefined) {
+    scope[LIST_AGENTS_CAPABILITY_KEY] = capabilities.listAgentsPluginAvailable
+  }
+  return Boolean(evaluateLoaderExpression(scope, expr))
+}
+
+/**
+ * Whether the conditional INSERT (`feishu4dsh-tool-subagent-list-agents`) is
+ * DISABLED on a given host generation. Semantics (see cordis.patch.yml):
+ *   - 0.2.x → true  → the row never mounts; the released v0.27.3 surface stays
+ *     untouched (the base row's disable lives in the profile layer);
+ *   - 0.3.x → false → the row mounts and supplies `list_agents` through this
+ *     bundle, restoring what upstream dropped;
+ *   - no published version → true, fail-closed.
+ * @param version - the dsh version to model; undefined = no published key.
+ * @returns whether the conditional row is disabled on that host.
+ */
+export function listAgentsRowDisabledFor(
+  version: string | undefined,
+  capabilities?: { readonly listAgentsPluginAvailable?: boolean },
+): boolean {
+  // Outside the verified generations the row must not mount; report that as
+  // "disabled" so no caller can act on an expression we never validated.
+  const generation = classifyDshGeneration(version)
+  if (generation !== 'supported-modern' && generation !== 'legacy') return true
+  return patchRowDisabledFor(LIST_AGENTS_ROW_ID, version, capabilities)
+}
+
+/**
+ * Whether OUR conditional row would actually MOUNT on that host generation —
+ * the inverse of {@link listAgentsRowDisabledFor}, named separately because
+ * "mounts" is what decides whether the plugin gets imported at all.
+ * @param version - the dsh version to model; undefined = no published key.
+ * @returns true when the Loader would activate the inserted row.
+ */
+export function listAgentsRowMountsFor(
+  version: string | undefined,
+  capabilities?: { readonly listAgentsPluginAvailable?: boolean },
+): boolean {
+  // The shipped expression disables OUR row wherever another definition already
+  // decides the tool away (≤0.2.x, where the base row exists) and for unknown
+  // input; it only ALLOWS a mount on ≥0.3 hosts, where upstream deleted the row.
+  // A mount there is still conditional on the plugin actually being importable —
+  // see {@link listAgentsRegisteredFor}, which pairs this with the export probe.
+  // No published version → the shipped expression's `"0.0"` fallback disables
+  // the row, so answer "does not mount" without consulting an empty scope.
+  if (version === undefined) return false
+  return !listAgentsRowDisabledFor(version, capabilities)
+}
+
+/**
+ * Classify a dsh version against the generations this bundle is verified for.
+ * `legacy` = ≤0.2.x (dsh-base still ships the host `tool-subagent-list-agents`
+ * row and the plugin exports `./list-agents`); `supported-modern` = 0.3.x
+ * (base row and subpath both removed upstream); anything else — unparsable, or
+ * a major/minor we have never composed against — is `unknown`, and an unknown
+ * host must never be handed a mount we cannot confirm.
+ * @param version - the dsh version to classify.
+ * @returns one of `legacy` / `supported-modern` / `unknown`.
+ */
+export function classifyDshGeneration(version: string | undefined): 'legacy' | 'supported-modern' | 'unknown' {
+  if (version === undefined) return 'unknown'
+  const match = /^(\d+)\.(\d+)\.\d+/.exec(version)
+  if (match === null) return 'unknown'
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  if (major === 0 && minor <= 2) return 'legacy'
+  if (major === 0 && minor === 3) return 'supported-modern'
+  return 'unknown'
+}
+
+/**
+ * Whether a dsh version belongs to the ≤0.2.x generation (see
+ * {@link classifyDshGeneration}). Unparsable or uncharted input is NOT treated
+ * as legacy.
+ * @param version - the dsh version to classify.
+ * @returns true only for a confirmed 0.0–0.2 generation.
+ */
+export function isLegacyDshGeneration(version: string | undefined): boolean {
+  return classifyDshGeneration(version) === 'legacy'
+}
+
+/**
+ * Candidate `@deepseek-ai` scope directories of the booting runtime, mirroring
+ * {@link detectDshVersion}. A bare specifier cannot cross from a `link:` plugin
+ * back into the host tree, so host packages are located by PATH; each root is
+ * probed directly (`<root>/@deepseek-ai`) and as the CLI package itself
+ * (`<root>/node_modules/@deepseek-ai`), where a global install keeps its
+ * pinned copies.
+ */
+function hostScopeDirectories(): string[] {
+  const home = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
+  const profile = process.env.DSH_PROFILE?.trim()
+  const scopes: string[] = []
+  const addScope = (dir: string): void => {
+    scopes.push(join(dir, '@deepseek-ai'))
+    scopes.push(join(dir, 'node_modules', '@deepseek-ai'))
+  }
+  if (profile !== undefined && profile !== '') addScope(join(home, 'profiles', profile, 'node_modules'))
+  const here = dirname(createRequire(import.meta.url).resolve('../package.json'))
+  scopes.push(join(here, '..', '@deepseek-ai'))
+  scopes.push(join(here, 'node_modules', '@deepseek-ai'))
+  for (const prefix of [
+    join(homedir(), '.npm-global', 'lib', 'node_modules'),
+    '/usr/local/lib/node_modules',
+    '/usr/lib/node_modules',
+  ]) {
+    addScope(join(prefix, '@deepseek-ai', 'dsh'))
+    scopes.push(join(prefix, '@deepseek-ai'))
+  }
+  return scopes
+}
+
+/**
+ * Whether the host copy that produced {@link detectDshVersion} exports the
+ * `list-agents` plugin. Only a manifest whose VERSION matches the detected
+ * runtime may vouch for its exports — otherwise a stale global 0.2 tree could
+ * authorise a mount the booting 0.3 host cannot satisfy.
+ * @returns true when the detected host really exports `./list-agents`.
+ */
+export function hostExportsListAgents(): boolean {
+  noteDetectionIssues()
+  if (listAgentsCapabilityOverride !== undefined) return listAgentsCapabilityOverride
+  // Pair with the SAME answer {@link detectDshVersion} gives callers: an explicit
+  // declaration must not be silently replaced by a filesystem copy's manifest, or
+  // a declared-0.3 host could be vouched for by a stale 0.2 install.
+  const runtimeVersion = detectDshVersion()
+  if (runtimeVersion === undefined) return false
+  for (const scope of hostScopeDirectories()) {
+    const manifestPath = join(scope, 'dsh-tool-subagent-control', 'package.json')
+    let manifest: { version?: unknown; exports?: Record<string, unknown> }
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { version?: unknown; exports?: Record<string, unknown> }
+    } catch {
+      continue
+    }
+    if (manifest.version !== runtimeVersion) continue
+    return manifest.exports !== undefined && Object.hasOwn(manifest.exports, './list-agents')
+  }
+  return false
+}
+
+/**
+ * The hard answer: would `list_agents` really be registered on this machine?
+ * Combines the gate with the export probe of the SAME host copy that produced
+ * the detected version, so a generation that dropped the subpath can never end
+ * up mounting a missing plugin.
+ * @param version - the dsh version to model; undefined = no published key.
+ * @returns true only when the row mounts AND the plugin is importable there.
+ */
+export function listAgentsRegisteredFor(version: string | undefined): boolean {
+  // Uncharted hosts (non-semver, ≥1.0, …) are never answered "yes": we cannot
+  // know whether they ship the row or the export.
+  if (classifyDshGeneration(version) !== 'supported-modern') return false
+  const available = hostExportsListAgents()
+  // Same source of truth as the shipped expression — and a mounting row still
+  // needs an importable plugin, so the capability answers BOTH questions.
+  return listAgentsRowMountsFor(version, { listAgentsPluginAvailable: available }) && available
+}
 
 /**
  * R44: the durable-state write seam for dsh 0.2.0. A plugin's settings section
@@ -142,6 +603,10 @@ export function createDshChannelPort(
  */
 export function apply(ctx: Context, config: Config): void {
   let active = true
+  // R80: publish the host generation BEFORE anything else runs, so Loader
+  // re-compositions (plugin add/remove, config reload) evaluate the shipped
+  // `!!js` generation gate against a real value.
+  publishDshVersion(ctx)
   ctx.effect(() => () => { active = false }, 'feishu:lifetime')
 
   const bootstrap = async (): Promise<void> => {

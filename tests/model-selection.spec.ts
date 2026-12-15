@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { HostModelSelection, HostRequestHeaderConfig, HostSession } from '../src/host.js'
+import type { HostAgentModel, HostModelSelection, HostRequestHeaderConfig, HostSession } from '../src/host.js'
 import {
+  applyNativeAgentModelSelection,
   createAgentModelSelection,
   EFFORT_LEVELS,
   installAgentModelSelection,
+  installNativeAgentModelSelection,
   defaultSelectionOf,
   displayedModelOf,
   formatSelection,
@@ -249,5 +251,97 @@ describe('model-selection: formatting & default folding', () => {
     expect(defaultSelectionOf({ model: 'm1' })).toBeUndefined()
     expect(defaultSelectionOf({ provider: '', model: 'm1' })).toBeUndefined()
     expect(defaultSelectionOf({ provider: 'p1', model: 'm1' })).toEqual({ provider: 'p1', model: 'm1' })
+  })
+})
+
+describe('model-selection: dsh 0.3 native agent.model installer (R58)', () => {
+  function nativeAgent(initial?: HostModelSelection) {
+    const selections: HostModelSelection[] = []
+    let currentValue = initial
+    const model: HostAgentModel = {
+      current: () => currentValue,
+      select: selection => {
+        selections.push({ ...selection })
+        currentValue = { ...selection }
+      },
+    }
+    return { agent: { model }, selections, current: () => currentValue }
+  }
+
+  it('writes a pinned selection plus its composed effort through agent.model.select', () => {
+    const selection = createAgentModelSelection(
+      () => ({ provider: 'p1', model: 'm1' }),
+      sel => (sel.model === 'm2' ? 'max' : undefined),
+    )
+    selection.current = { provider: 'p2', model: 'm2' }
+    const { agent, selections } = nativeAgent({ provider: 'p1', model: 'm1' })
+    expect(applyNativeAgentModelSelection(agent, selection)).toBe(true)
+    expect(selections).toEqual([{ provider: 'p2', model: 'm2', reasoningEffort: 'max' }])
+  })
+
+  it('leaves an untouched host selection alone when there is no pin or effort preference', () => {
+    const selection = createAgentModelSelection(() => ({ provider: 'p1', model: 'm1' }))
+    const { agent, selections } = nativeAgent({ provider: 'p1', model: 'm1', reasoningEffort: 'high' })
+    expect(applyNativeAgentModelSelection(agent, selection)).toBe(false)
+    expect(selections).toEqual([])
+  })
+
+  it('applies a per-model effort preference onto the host current route', () => {
+    const selection = createAgentModelSelection(
+      () => ({ provider: 'p1', model: 'm1' }),
+      () => 'high',
+    )
+    const { agent, selections } = nativeAgent({ provider: 'p1', model: 'm1' })
+    expect(applyNativeAgentModelSelection(agent, selection)).toBe(true)
+    expect(selections).toEqual([{ provider: 'p1', model: 'm1', reasoningEffort: 'high' }])
+  })
+
+  it('force clears a stale recorded effort by selecting the bare route', () => {
+    const selection = createAgentModelSelection(() => ({ provider: 'p1', model: 'm1' }))
+    const { agent, selections, current } = nativeAgent({ provider: 'p1', model: 'm1', reasoningEffort: 'high' })
+    expect(applyNativeAgentModelSelection(agent, selection, { force: true })).toBe(true)
+    expect(selections).toEqual([{ provider: 'p1', model: 'm1' }])
+    expect(current()).toEqual({ provider: 'p1', model: 'm1' })
+  })
+
+  it('only installs the pre-step notice on 0.3 (never agent/request or assembly)', async () => {
+    type Handler = (...args: never[]) => unknown
+    const handlers = new Map<string, Handler>()
+    const bus = {
+      ctx: {
+        on(event: string, listener: Handler) {
+          handlers.set(event, listener)
+          return () => handlers.delete(event)
+        },
+      },
+      async call(event: string, ...args: unknown[]): Promise<unknown> {
+        const handler = handlers.get(event)
+        if (handler === undefined) throw new Error(`missing handler: ${event}`)
+        return (handler as (...args: unknown[]) => unknown)(...args)
+      },
+    }
+    const selection = createAgentModelSelection(() => ({ provider: 'p1', model: 'm1' }))
+    const dispose = installNativeAgentModelSelection(bus.ctx, selection)
+    try {
+      expect([...handlers.keys()]).toEqual(['agent/pre-step'])
+      await expect(bus.call('agent/request', {}, async () => ({}))).rejects.toThrow('missing handler')
+      const decision = await bus.call(
+        'agent/pre-step',
+        {
+          agent: { session: { requestHeader: () => ({ config: { provider: 'p1', model: 'm1' } }) } },
+          messages: [{ role: 'user', source: { kind: 'user', form: 'snapshot' } }],
+          step: 2,
+          signal: { aborted: false },
+          modelSelection: { provider: 'p2', model: 'm2' },
+        },
+        async () => ({ kind: 'enter', messages: [{ role: 'user', source: { kind: 'user', form: 'snapshot' } }] }),
+      ) as { kind: string; messages: { source: { kind: string; form?: string } }[] }
+      expect(decision.kind).toBe('enter')
+      // 0.3 places the notice before a context snapshot.
+      expect(decision.messages.map(message => message.source.kind)).toEqual(['model-selection', 'user'])
+      expect(decision.messages[1]?.source.form).toBe('snapshot')
+    } finally {
+      dispose()
+    }
   })
 })

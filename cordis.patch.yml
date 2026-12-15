@@ -2,8 +2,13 @@
 # listed in `dsh.profile.bundles`. The row id is deployment-local; the package
 # name must match package.json.
 
-# 宿主模型面行让位给 agent preset 层（对照 dsh-web-app/cordis.patch.yml，
-# 0.2.0 口径：24 条 disable 行）：
+# 宿主模型面行让位给 agent preset 层（对照 dsh-web-app/cordis.patch.yml；
+# 23 条 disable 行，含 `tool-subagent-list-agents`）。另有代际条件 insert
+# `feishu4dsh-tool-subagent-list-agents`（R80 A1）：dsh 0.2.1 的 dsh-base 自带
+# host 行 `tool-subagent-list-agents`（不禁用即全局泄漏 list_agents），0.3.0-rc.2
+# 已连同行与包子路径一并删除——disable 保留无条件同名形式（0.2.x 的必要保证，0.3
+# 上落空为一条已知告警），能力补回放在本包自带的条件 insert 里，且仅在宿主确实
+# 导出该子路径时挂载，见该段注释）：
 # 本文件的 disable 行是各 face 行的整行替换，工具与提示面改由 agent preset
 # 组合按会话挂载提供；宿主保留行（tools 注册表、fs/沙箱/审批、subagent 注册表
 # 与 backends、goals/tasks 宿主面、shell-env、token-meter、session 持久化等）
@@ -135,7 +140,60 @@
 - id: tool-subagent-control
   disabled: true
 
+# R80 (A1): dsh 0.2.1's dsh-base carries the host-plane
+# `tool-subagent-list-agents` row (`@deepseek-ai/dsh-tool-subagent-control/
+# list-agents`, the model-facing `list_agents` tool). v0.27.3 suppressed it with
+# an unconditional bundle-layer disable, so `list_agents` reached no session —
+# `minimal` especially, whose contract is persistent-shell-only. dsh 0.3.0-rc.2
+# removed BOTH that base row and the package's `/list-agents` subpath export.
+#
+# Two loader facts drive the shape of this entry:
+# 1. Patch TARGETING is static and id-keyed: `applyEntryPatches`
+#    (cordis-plugin-include / dsh-app-boot) resolves a non-insert patch by ID
+#    BEFORE any `!!js` evaluation, so a generation decision CANNOT live in a
+#    plain `- id: ... / disabled:` override; on 0.3 such an override misses its
+#    target and warns on EVERY boot (the same class as the historical
+#    `tool-ralph` no-op) — which is exactly what R79 traded silence for.
+# 2. Entry OPTIONS are dynamic: the Loader evaluates a `!!js` `disabled` node per
+#    composition (`_resolveDisabled`) — the same mechanism the shipped
+#    `!!js process.platform === 'win32'` rows rely on — and a truthy value means
+#    the entry never mounts, so a plugin whose package lacks the subpath is
+#    never imported.
+# So the suppression moves onto an INSERT under OUR id, which needs no
+# pre-existing target and therefore costs NOTHING on either generation:
+#   - 0.2.x → truthy → our row never mounts. The BASE row stays exactly as
+#     v0.27.3 shipped it (disabled by the unconditional override below), i.e. the
+#     released surface with no second definition and no leak into `minimal`;
+#   - 0.3.x → the base row is gone, so only the host's own capability decides:
+#     `ctx.listAgentsPluginAvailable` is published by `runtime.apply` from the
+#     installed host manifest's `exports`. dsh 0.3.0-rc.2 REMOVED the
+#     `./list-agents` export → truthy → the row stays off (`list_agents` remains
+#     unavailable, matching upstream); a later 0.3 host that restores the export
+#     gets the capability back with NO bundle edit;
+#   - no published version (bare composition, or a boot that applied this bundle
+#     before `runtime.apply` ran) → truthy via the `"0.0"` fallback, the
+#     fail-closed default: never mount a subpath we cannot confirm.
+# Net effect vs v0.27.3: identical tool surface on both generations. The ONE
+# accepted cost is the documented 0.3 warning from the unconditional override
+# below (docs/COMPATIBILITY.md §6.1) — the same class as the historical
+# `tool-ralph` no-op; removing that override would re-open the 0.2.1 leak.
+# The gate reads only the MINOR number because both verified generations sit
+# inside major 0; anything else classifies as `unknown` in
+# `runtime.classifyDshGeneration` and takes the fail-closed branch.
+# `ctx.dshVersion` is published onto the root context by `runtime.apply` (see
+# `publishDshVersion`); it MUST stay a plain string. All halves are asserted
+# against the REAL host code paths by tests/dsh-plugin-compat.spec.ts
+# (expression evaluation + real applyEntryPatches semantics + the installed
+# host's own package exports) and both generations' `--dump-config`.
+- insert:
+    # Our own slot: never collides with the 0.2.1 base row, and on 0.3 nothing
+    # else names this id either.
+    - id: feishu4dsh-tool-subagent-list-agents
+      name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
+      disabled: !!js 'Number(String(ctx.dshVersion ?? "0.0").split(".")[1]) < 3 || ctx.listAgentsPluginAvailable !== true'
+
 - id: tool-subagent-list-agents
+  name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
   disabled: true
 
 - id: tool-subagent
@@ -179,16 +237,15 @@
       config:
         default: standard
 
-# R52: the `subagent` delegation tool below runs with `modelSelectionSettings:
-# true` (copied from dsh-web-app's `presets/standard.patch.yml`). That option
-# makes the plugin read the host-scope `subagentModelSelection` service on every
-# `agent/created`; without this row the standing composition throws
-#   tool-subagent: `modelSelectionSettings` requires
-#   @deepseek-ai/dsh-tool-subagent/model-selection-settings in the Host scope
-# and the delegation tool never installs. The row is a HOST row on purpose:
-# web-app keeps it in `cordis.patch.yml` (not in a preset) because the value is
-# sampled for each newly composed Session. It ships disabled by default, so
-# `subagent` behaves exactly as before until settings enable it.
+# R52/R58 (dsh 0.2.1 + 0.3): the `subagent` delegation tool below opts into
+# child model selection. dsh 0.2.1 reads `modelSelectionSettings: true`, which
+# requires the host-scope `@deepseek-ai/dsh-tool-subagent/model-selection-settings`
+# row below (otherwise the standing composition throws and the tool never
+# installs). dsh 0.3 replaced that knob with `modelSelection: true` +
+# `modelDiscovery: true` on the same tool row; both key sets are shipped so one
+# bundle patch serves both host generations (unknown schemastery keys are
+# preserved but never read by the other host). The settings row stays on the
+# HOST plane because the value is sampled for each newly composed Session.
 - insert:
     - id: subagent-model-selection-settings
       name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
@@ -285,28 +342,29 @@
             config:
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
-              - id: tool-subagent-list-agents
-                name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
+                config:
+                  interrupt: false
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: spawn
                   toolName: subagent
+                  # 0.2.1 child-model-selection knob (host service row).
                   modelSelectionSettings: true
-                  backgroundMode: continuable
+                  # 0.3 replacement knobs (model-menu + list_subagent_models).
+                  modelSelection: true
+                  modelDiscovery: true
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: fork
                   toolName: subagent_fork
-                  backgroundMode: continuable
               - id: tool-subagent-codex
                 name: '@deepseek-ai/dsh-tool-subagent'
                 disabled: true
                 config:
                   provider: codex
                   toolName: subagent_codex
-                  backgroundMode: one-shot
                   maxDepth: provider-managed
               - id: tool-subagent-claude-code
                 name: '@deepseek-ai/dsh-tool-subagent'
@@ -314,7 +372,6 @@
                 config:
                   provider: claude-code
                   toolName: subagent_claude_code
-                  backgroundMode: one-shot
                   maxDepth: provider-managed
               - id: workflow-ptc
                 name: '@deepseek-ai/dsh-workflow-ptc'
