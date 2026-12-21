@@ -4,6 +4,7 @@ import {
   defaultDingTalkCursorFile,
   DingTalkConfigError,
   loadDingTalkGatewayConfig,
+  safeDingTalkConfigSummary,
 } from '../src/platforms/dingtalk/index.js'
 
 describe('DingTalk connector config', () => {
@@ -34,6 +35,10 @@ describe('DingTalk connector config', () => {
       DINGTALK4DSH_SEND_RETRY_BASE_MS: '50',
       DINGTALK4DSH_SEND_MIN_INTERVAL_MS: '25',
       DINGTALK_ALLOWED_WEBHOOK_HOSTS: 'oapi.dingtalk.com,api.dingtalk.com',
+      DINGTALK_ALLOWED_DOWNLOAD_HOSTS: 'dingtalk.com,aliyuncs.com',
+      DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_BYTES: '123456',
+      DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES: '234567',
+      DINGTALK4DSH_MAX_INBOUND_ATTACHMENTS: '6',
       SHE_TIMEOUT_MS: '12000',
     })
     expect(config).toMatchObject({
@@ -62,6 +67,12 @@ describe('DingTalk connector config', () => {
       sendRetryBaseMs: 50,
       sendMinIntervalMs: 25,
       allowedWebhookHosts: ['oapi.dingtalk.com', 'api.dingtalk.com'],
+      allowedDownloadHosts: ['dingtalk.com', 'aliyuncs.com'],
+      inboundAttachments: {
+        maxBytes: 123456,
+        maxTotalBytes: 234567,
+        maxCount: 6,
+      },
       progressMode: 'compact',
       progressHistoryLimit: 25,
       progressThrottleMs: 750,
@@ -86,5 +97,24 @@ describe('DingTalk connector config', () => {
       DINGTALK_CLIENT_SECRET: 'secret',
       DINGTALK4DSH_TASK_STATE_DIR: 'relative',
     })).toThrow(/TASK_STATE_DIR/)
+    expect(() => loadDingTalkGatewayConfig({
+      DINGTALK_CLIENT_ID: 'id',
+      DINGTALK_CLIENT_SECRET: 'secret',
+      DINGTALK4DSH_MAX_INBOUND_ATTACHMENTS: '0',
+    })).toThrow(/DINGTALK4DSH_MAX_INBOUND_ATTACHMENTS must be an integer >= 1/)
+  })
+
+  it('summarizes inbound attachment limits with shared defaults and no secrets', () => {
+    const config = loadDingTalkGatewayConfig({
+      DINGTALK_CLIENT_ID: 'ding-client',
+      DINGTALK_CLIENT_SECRET: ['ding', 'secret'].join('-'),
+    })
+    const summary = safeDingTalkConfigSummary(config)
+    expect(summary.inboundAttachments).toEqual({
+      maxBytes: 10 * 1024 * 1024,
+      maxTotalBytes: 20 * 1024 * 1024,
+      maxCount: 10,
+    })
+    expect(JSON.stringify(summary)).not.toContain('ding-secret')
   })
 })

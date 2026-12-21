@@ -666,6 +666,7 @@ export function createDshChannelPort(
       authorization,
       requireMention: config.requireMention,
       report,
+      maxInboundDownloadBytes: config.maxReceiveFileBytes,
     })
   }
   return createFeishuPort(config, authorization, report, streamInitialText)

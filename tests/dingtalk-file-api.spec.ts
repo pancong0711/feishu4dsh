@@ -130,4 +130,132 @@ describe('DingTalk file API', () => {
       bytes: Buffer.from('pdf'),
     })).rejects.toMatchObject({ code: 'dingtalk_file_robot_code_missing' })
   })
+
+
+  it('downloads an inbound file via messageFiles/download with robotCode and bounded bytes', async () => {
+    const captured: CapturedRequest[] = []
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      const text = String(url)
+      captured.push({ url: text, init })
+      if (text.endsWith('/v1.0/oauth2/accessToken')) return json({ accessToken: 'api-token', expireIn: 7_200 })
+      if (text.endsWith('/v1.0/robot/messageFiles/download')) {
+        return json({ downloadUrl: 'https://down.dingtalk.com/files/dc-1?auth_key=secret' })
+      }
+      if (text.startsWith('https://down.dingtalk.com/')) {
+        return new Response(Buffer.from('zip-file-bytes'), {
+          status: 200,
+          headers: { 'content-length': '14' },
+        })
+      }
+      return json({ code: 'not_found', message: text }, 404)
+    }) as typeof fetch
+    const api = new DingTalkFileApi({
+      clientId: 'client-id',
+      clientSecret: TEST_CLIENT_SECRET,
+      fetch: fetcher,
+      apiBaseUrl: 'https://api.example',
+    })
+    const bytes = await api.downloadMessageFile({
+      downloadCode: 'dc-1',
+      robotCode: 'robot-1',
+      maxBytes: 100,
+    })
+    expect(bytes.toString()).toBe('zip-file-bytes')
+    expect(captured.map(item => item.url)).toEqual([
+      'https://api.example/v1.0/oauth2/accessToken',
+      'https://api.example/v1.0/robot/messageFiles/download',
+      'https://down.dingtalk.com/files/dc-1?auth_key=secret',
+    ])
+    expect(captured[1]?.init?.headers).toMatchObject({ 'x-acs-dingtalk-access-token': 'api-token' })
+    expect(JSON.parse(String(captured[1]?.init?.body))).toEqual({
+      downloadCode: 'dc-1',
+      robotCode: 'robot-1',
+    })
+  })
+
+  it('rejects untrusted inbound download hosts without leaking the signed URL', async () => {
+    const fetcher = (async (url: string | URL | Request) => {
+      const text = String(url)
+      if (text.endsWith('/v1.0/oauth2/accessToken')) return json({ accessToken: 'api-token', expireIn: 7_200 })
+      if (text.endsWith('/v1.0/robot/messageFiles/download')) {
+        return json({ downloadUrl: 'https://evil.example/files/dc-1?auth_key=secret' })
+      }
+      return json({ code: 'not_found' }, 404)
+    }) as typeof fetch
+    const api = new DingTalkFileApi({
+      clientId: 'client-id',
+      clientSecret: TEST_CLIENT_SECRET,
+      fetch: fetcher,
+      apiBaseUrl: 'https://api.example',
+    })
+    let message = ''
+    try {
+      await api.downloadMessageFile({ downloadCode: 'dc-1', robotCode: 'robot-1' })
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'dingtalk_inbound_download_host_not_allowed' })
+      message = error instanceof Error ? error.message : String(error)
+    }
+    expect(message).toContain('not allowed')
+    expect(message).not.toContain('auth_key')
+    expect(message).not.toContain('secret')
+  })
+
+  it('enforces maxBytes while reading the inbound file response', async () => {
+    const fetcher = (async (url: string | URL | Request) => {
+      const text = String(url)
+      if (text.endsWith('/v1.0/oauth2/accessToken')) return json({ accessToken: 'api-token', expireIn: 7_200 })
+      if (text.endsWith('/v1.0/robot/messageFiles/download')) {
+        return json({ downloadUrl: 'https://down.dingtalk.com/files/dc-1' })
+      }
+      return new Response(Buffer.from('too-large-bytes'), { status: 200 })
+    }) as typeof fetch
+    const api = new DingTalkFileApi({
+      clientId: 'client-id',
+      clientSecret: TEST_CLIENT_SECRET,
+      fetch: fetcher,
+      apiBaseUrl: 'https://api.example',
+    })
+    await expect(api.downloadMessageFile({
+      downloadCode: 'dc-1',
+      robotCode: 'robot-1',
+      maxBytes: 5,
+    })).rejects.toMatchObject({ code: 'dingtalk_inbound_file_too_large' })
+  })
+
+  it('requires robotCode and redacts signed download URLs in network errors', async () => {
+    const noRobot = new DingTalkFileApi({
+      clientId: 'client-id',
+      clientSecret: TEST_CLIENT_SECRET,
+      fetch: apiFetcher([]),
+    })
+    await expect(noRobot.downloadMessageFile({
+      downloadCode: 'dc-1',
+      robotCode: '',
+    })).rejects.toMatchObject({ code: 'dingtalk_inbound_robot_code_missing' })
+
+    const fetcher = (async (url: string | URL | Request) => {
+      const text = String(url)
+      if (text.endsWith('/v1.0/oauth2/accessToken')) return json({ accessToken: 'api-token', expireIn: 7_200 })
+      if (text.endsWith('/v1.0/robot/messageFiles/download')) {
+        return json({ downloadUrl: 'https://down.dingtalk.com/files/dc-1?auth_key=secret' })
+      }
+      throw new Error(`connect failed ${text}`)
+    }) as typeof fetch
+    const api = new DingTalkFileApi({
+      clientId: 'client-id',
+      clientSecret: TEST_CLIENT_SECRET,
+      fetch: fetcher,
+      apiBaseUrl: 'https://api.example',
+    })
+    let message = ''
+    try {
+      await api.downloadMessageFile({ downloadCode: 'dc-1', robotCode: 'robot-1' })
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'dingtalk_inbound_download_failed' })
+      message = error instanceof Error ? error.message : String(error)
+    }
+    expect(message).not.toContain('auth_key')
+    expect(message).not.toContain('secret')
+    expect(message).toContain('[REDACTED_URL]')
+  })
 })

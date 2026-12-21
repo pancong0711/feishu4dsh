@@ -19,6 +19,13 @@ import {
   type ResolvedConnectorEnvironment,
 } from '../env-file.js'
 import type { TaskProgressMode } from '../../integrations/she/task-fold.js'
+import {
+  DEFAULT_INBOUND_ATTACHMENT_COUNT,
+  DEFAULT_INBOUND_ATTACHMENT_LIMITS,
+  DEFAULT_INBOUND_ATTACHMENT_MAX_BYTES,
+  DEFAULT_INBOUND_ATTACHMENT_TOTAL_BYTES,
+  type InboundAttachmentLimits,
+} from '../../attachments.js'
 
 export interface DingTalkGatewayConfig {
   readonly connector: 'dingtalk4dsh'
@@ -50,6 +57,10 @@ export interface DingTalkGatewayConfig {
   readonly sendRetryBaseMs?: number
   readonly sendMinIntervalMs?: number
   readonly allowedWebhookHosts?: readonly string[]
+  /** Host suffixes trusted for DingTalk-issued inbound download URLs. */
+  readonly allowedDownloadHosts?: readonly string[]
+  /** Inbound attachment limits for DingTalk → SHE/DSH delivery. */
+  readonly inboundAttachments?: Partial<InboundAttachmentLimits>
 }
 
 export class DingTalkConfigError extends Error {
@@ -161,6 +172,15 @@ export function loadDingTalkGatewayConfig(
   const sendRetryBaseMs = positiveInteger(env, 'DINGTALK4DSH_SEND_RETRY_BASE_MS', 0) ?? 250
   const sendMinIntervalMs = positiveInteger(env, 'DINGTALK4DSH_SEND_MIN_INTERVAL_MS', 0) ?? 100
   const allowedWebhookHosts = listOf(env, 'DINGTALK_ALLOWED_WEBHOOK_HOSTS')
+  const allowedDownloadHosts = listOf(env, 'DINGTALK_ALLOWED_DOWNLOAD_HOSTS')
+  const inboundAttachments: InboundAttachmentLimits = {
+    maxBytes: positiveInteger(env, 'DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_BYTES', 1)
+      ?? DEFAULT_INBOUND_ATTACHMENT_MAX_BYTES,
+    maxTotalBytes: positiveInteger(env, 'DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES', 1)
+      ?? DEFAULT_INBOUND_ATTACHMENT_TOTAL_BYTES,
+    maxCount: positiveInteger(env, 'DINGTALK4DSH_MAX_INBOUND_ATTACHMENTS', 1)
+      ?? DEFAULT_INBOUND_ATTACHMENT_COUNT,
+  }
   return {
     connector: 'dingtalk4dsh',
     connectorId: valueOf(env, 'DINGTALK_CONNECTOR_ID') ?? 'dingtalk4dsh',
@@ -184,12 +204,25 @@ export function loadDingTalkGatewayConfig(
     sendRetryBaseMs,
     sendMinIntervalMs,
     ...(allowedWebhookHosts.length === 0 ? {} : { allowedWebhookHosts }),
+    ...(allowedDownloadHosts.length === 0 ? {} : { allowedDownloadHosts }),
+    inboundAttachments,
     progressMode: progressModeOf(env),
     progressHistoryLimit,
     progressThrottleMs,
   }
 }
 
+
+/** Resolve DingTalk inbound attachment limits with shared defaults. */
+export function resolveDingTalkInboundAttachmentLimits(
+  config: Pick<DingTalkGatewayConfig, 'inboundAttachments'>,
+): InboundAttachmentLimits {
+  return {
+    maxBytes: config.inboundAttachments?.maxBytes ?? DEFAULT_INBOUND_ATTACHMENT_LIMITS.maxBytes,
+    maxTotalBytes: config.inboundAttachments?.maxTotalBytes ?? DEFAULT_INBOUND_ATTACHMENT_LIMITS.maxTotalBytes,
+    maxCount: config.inboundAttachments?.maxCount ?? DEFAULT_INBOUND_ATTACHMENT_LIMITS.maxCount,
+  }
+}
 
 export type { ResolvedConnectorEnvironment }
 
@@ -244,6 +277,8 @@ export function safeDingTalkConfigSummary(
     sendRetryBaseMs: config.sendRetryBaseMs ?? 250,
     sendMinIntervalMs: config.sendMinIntervalMs ?? 100,
     allowedWebhookHosts: config.allowedWebhookHosts ?? ['oapi.dingtalk.com'],
+    allowedDownloadHosts: config.allowedDownloadHosts ?? ['dingtalk.com', 'aliyuncs.com', 'alicdn.com'],
+    inboundAttachments: resolveDingTalkInboundAttachmentLimits(config),
     progressMode: config.progressMode ?? 'collapse',
     progressHistoryLimit: config.progressHistoryLimit ?? 50,
     progressThrottleMs: config.progressThrottleMs ?? 500,

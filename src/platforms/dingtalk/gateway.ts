@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   ActorRef,
+  AttachmentRef,
   ConversationRef,
   GatewayCommandInvocation,
   GatewayMessageEvent,
@@ -122,14 +123,24 @@ export function replyContextFromDingTalk(input: DingTalkSheContext): ReplyContex
 
 export interface DingTalkMessageInput extends DingTalkSheContext {
   readonly text: string
+  /** Server-issued inbound attachments supplied by the SHE gateway. */
+  readonly attachments?: readonly AttachmentRef[]
   readonly requestId?: string
   readonly idempotencyKey?: string
 }
 
 export interface DingTalkCommandInput extends DingTalkSheContext {
   readonly rawCommand: string
+  /** Server-issued inbound attachments supplied by the SHE gateway. */
+  readonly attachments?: readonly AttachmentRef[]
   readonly requestId?: string
   readonly idempotencyKey?: string
+}
+
+function attachmentsOf(input: {
+  readonly attachments?: readonly AttachmentRef[]
+}): { readonly attachments?: readonly AttachmentRef[] } {
+  return input.attachments === undefined ? {} : { attachments: input.attachments }
 }
 
 function idempotencyKeyOf(input: DingTalkSheContext): string | undefined {
@@ -148,6 +159,7 @@ export function messageEventFromDingTalk(input: DingTalkMessageInput): GatewayMe
     conversation: conversationFromDingTalk(input),
     ...(replyTo === undefined ? {} : { replyTo }),
     text: input.text,
+    ...attachmentsOf(input),
     extensions: dingTalkExtensions(input),
   }
   return withConnectorMeta(event, input, 'message', input.messageId ?? newConnectorEventId())
@@ -165,6 +177,7 @@ export function commandInvocationFromDingTalk(input: DingTalkCommandInput): Gate
     conversation: conversationFromDingTalk(input),
     ...(replyTo === undefined ? {} : { replyTo }),
     rawCommand: input.rawCommand,
+    ...attachmentsOf(input),
     extensions: dingTalkExtensions(input),
   }
   return withConnectorMeta(event, input, 'command', input.messageId ?? newConnectorEventId())

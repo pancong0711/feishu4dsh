@@ -28,7 +28,9 @@ import {
 } from './webhook-http.js'
 import type {
   DingTalkInboundMessage,
+  DingTalkInboundResource,
   DingTalkOutboundFile,
+  DingTalkResourceDownloadOptions,
   DingTalkSendTarget,
   DingTalkTransport,
   DingTalkTransportStatus,
@@ -84,8 +86,11 @@ export interface DingTalkStreamTransportOptions {
   readonly robotCode?: string
   /** Injection seams for file API tests. */
   readonly fileApi?: Pick<DingTalkFileApi, 'sendFile'>
+    & Partial<Pick<DingTalkFileApi, 'downloadMessageFile'>>
   readonly apiBaseUrl?: string
   readonly oapiBaseUrl?: string
+  /** Host suffixes trusted for DingTalk-issued inbound download URLs. */
+  readonly allowedDownloadHosts?: readonly string[]
 }
 
 interface WebhookTarget {
@@ -122,16 +127,56 @@ function delay(ms: number): Promise<void> {
   })
 }
 
-/**
- * Convert one official DingTalk robot callback into the connector-neutral
- * inbound shape. Unsupported message types return undefined rather than
- * fabricating text.
- */
-export function normalizeDingTalkRobotMessage(raw: unknown): DingTalkInboundMessage | undefined {
-  const payload = recordOf(raw)
-  if (payload === undefined || payload.msgtype !== 'text') return undefined
-  const text = recordOf(payload.text)?.content
-  if (typeof text !== 'string' || text.trim() === '') return undefined
+function numberOf(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value)
+  return undefined
+}
+
+function escapeAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function parseJsonRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'string') return recordOf(value)
+  try {
+    return recordOf(JSON.parse(value))
+  } catch {
+    return undefined
+  }
+}
+
+function firstString(record: Record<string, unknown> | undefined, keys: readonly string[]): string | undefined {
+  if (record === undefined) return undefined
+  for (const key of keys) {
+    const value = stringOf(record[key])
+    if (value !== undefined) return value
+  }
+  return undefined
+}
+
+function inboundPlaceholder(resource: DingTalkInboundResource): string {
+  const name = resource.fileName === undefined ? '' : ` name="${escapeAttribute(resource.fileName)}"`
+  const duration = resource.durationMs === undefined ? '' : ` duration="${String(resource.durationMs)}ms"`
+  switch (resource.type) {
+    case 'image':
+      return `![image](${resource.fileKey})`
+    case 'audio':
+      return `<audio key="${escapeAttribute(resource.fileKey)}"${duration}/>`
+    case 'video':
+      return `<video key="${escapeAttribute(resource.fileKey)}"${name}${duration}/>`
+    case 'file':
+    case 'sticker':
+    default:
+      return `<file key="${escapeAttribute(resource.fileKey)}"${name}/>`
+  }
+}
+
+function baseInboundMessage(payload: Record<string, unknown>): Omit<DingTalkInboundMessage, 'text'> | undefined {
   const messageId = stringOf(payload.msgId)
   const senderId = stringOf(payload.senderStaffId) ?? stringOf(payload.senderId)
   const conversationId = stringOf(payload.conversationId)
@@ -140,21 +185,143 @@ export function normalizeDingTalkRobotMessage(raw: unknown): DingTalkInboundMess
   const senderName = stringOf(payload.senderNick)
   const robotCode = stringOf(payload.robotCode)
   const replyWebhook = stringOf(payload.sessionWebhook)
-  const createAt = typeof payload.createAt === 'number' && Number.isFinite(payload.createAt)
-    ? payload.createAt
-    : undefined
+  const createAt = numberOf(payload.createAt)
   return {
     messageId,
     conversationId,
     conversationType,
     senderId,
     ...(senderName === undefined ? {} : { senderName }),
-    text,
     mentionedBot: conversationType === 'single' || booleanOf(payload.isInAtList),
     ...(robotCode === undefined ? {} : { robotCode }),
     ...(createAt === undefined ? {} : { createAt }),
     ...(replyWebhook === undefined ? {} : { replyWebhook }),
   }
+}
+
+function normalizeRichText(payload: Record<string, unknown>): { text: string; resources: readonly DingTalkInboundResource[] } | undefined {
+  let items: unknown[] | undefined
+  if (Array.isArray(payload.content)) items = payload.content
+  const contentRecord = parseJsonRecord(payload.content)
+  if (items === undefined && Array.isArray(contentRecord?.richText)) items = contentRecord.richText
+  else if (items === undefined && Array.isArray(payload.richText)) items = payload.richText
+  else if (typeof payload.content === 'string') {
+    try {
+      const parsed = JSON.parse(payload.content) as unknown
+      if (Array.isArray(parsed)) items = parsed
+      else if (Array.isArray(recordOf(parsed)?.richText)) items = recordOf(parsed)?.richText as unknown[]
+    } catch {
+      items = undefined
+    }
+  }
+  if (items === undefined) return undefined
+  const parts: string[] = []
+  const resources: DingTalkInboundResource[] = []
+  for (const item of items) {
+    if (typeof item === 'string') {
+      if (item !== '') parts.push(item)
+      continue
+    }
+    const record = recordOf(item)
+    if (record === undefined) continue
+    const text = typeof record.text === 'string' && record.text !== '' ? record.text : undefined
+    if (text !== undefined) parts.push(text)
+    const downloadCode = firstString(record, ['downloadCode', 'download_code', 'pictureDownloadCode'])
+    if (downloadCode === undefined) continue
+    const fileName = firstString(record, ['fileName', 'file_name'])
+    const kind = stringOf(record.type)?.toLowerCase()
+    const isPicture = kind === 'picture' || kind === 'image' || stringOf(record.pictureDownloadCode) !== undefined
+    const resourceType: DingTalkInboundResource['type'] = kind === 'video'
+      ? 'video'
+      : kind === 'audio'
+        ? 'audio'
+        : kind === 'file'
+          ? 'file'
+          : isPicture
+            ? 'image'
+            : fileName !== undefined ? 'file' : 'image'
+    const resource: DingTalkInboundResource = {
+      type: resourceType,
+      fileKey: downloadCode,
+      ...(fileName === undefined ? {} : { fileName }),
+    }
+    resources.push(resource)
+    parts.push(inboundPlaceholder(resource))
+  }
+  const text = parts.join('')
+  if (text.trim() === '' && resources.length === 0) return undefined
+  return { text, resources }
+}
+
+/**
+ * Convert one official DingTalk robot callback into the connector-neutral
+ * inbound shape. Text, file, picture, audio, video and rich-text callbacks are
+ * normalized; unsupported message types return undefined rather than
+ * fabricating text.
+ */
+export function normalizeDingTalkRobotMessage(raw: unknown): DingTalkInboundMessage | undefined {
+  const payload = recordOf(raw)
+  if (payload === undefined) return undefined
+  const msgtype = stringOf(payload.msgtype)?.toLowerCase()
+  if (msgtype === undefined) return undefined
+  const base = baseInboundMessage(payload)
+  if (base === undefined) return undefined
+
+  if (msgtype === 'text') {
+    const text = recordOf(payload.text)?.content
+    if (typeof text !== 'string' || text.trim() === '') return undefined
+    return { ...base, text }
+  }
+
+  const content = parseJsonRecord(payload.content)
+
+  if (msgtype === 'file' || msgtype === 'audio' || msgtype === 'video') {
+    const downloadCode = firstString(content, ['downloadCode', 'download_code'])
+      ?? firstString(payload, ['downloadCode', 'download_code', 'fileDownloadCode'])
+    if (downloadCode === undefined) return undefined
+    const fileName = firstString(content, ['fileName', 'file_name']) ?? firstString(payload, ['fileName', 'file_name'])
+    const durationMs = numberOf(content?.duration) ?? numberOf(content?.durationMs) ?? numberOf(payload.duration)
+    const resource: DingTalkInboundResource = {
+      type: msgtype,
+      fileKey: downloadCode,
+      ...(fileName === undefined ? {} : { fileName }),
+      ...(durationMs === undefined ? {} : { durationMs }),
+    }
+    return {
+      ...base,
+      text: inboundPlaceholder(resource),
+      resources: [resource],
+    }
+  }
+
+  if (msgtype === 'picture' || msgtype === 'image') {
+    const downloadCode = firstString(content, ['downloadCode', 'download_code', 'pictureDownloadCode'])
+      ?? firstString(payload, ['downloadCode', 'download_code', 'pictureDownloadCode'])
+    if (downloadCode === undefined) return undefined
+    const fileName = firstString(content, ['fileName', 'file_name']) ?? firstString(payload, ['fileName', 'file_name'])
+    const resource: DingTalkInboundResource = {
+      type: 'image',
+      fileKey: downloadCode,
+      ...(fileName === undefined ? {} : { fileName }),
+    }
+    return {
+      ...base,
+      text: inboundPlaceholder(resource),
+      resources: [resource],
+    }
+  }
+
+  if (msgtype === 'richtext' || msgtype === 'rich_text' || msgtype === 'rich-text') {
+    const rich = normalizeRichText(payload)
+    if (rich === undefined) return undefined
+    return {
+      ...base,
+      text: rich.text,
+      ...(rich.resources.length === 0 ? {} : { resources: rich.resources }),
+    }
+  }
+
+  return undefined
 }
 
 /** Bounded dedupe set used for inbound callback idempotency. */
@@ -210,6 +377,7 @@ export class DingTalkStreamTransport implements DingTalkTransport {
   private readonly sendRetryBaseMs: number
   private readonly sendMinIntervalMs: number
   private readonly fileApi: Pick<DingTalkFileApi, 'sendFile'>
+    & Partial<Pick<DingTalkFileApi, 'downloadMessageFile'>>
 
   constructor(private readonly options: DingTalkStreamTransportOptions) {
     this.fetcher = options.fetch ?? fetch
@@ -232,6 +400,7 @@ export class DingTalkStreamTransport implements DingTalkTransport {
       ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.apiBaseUrl === undefined ? {} : { apiBaseUrl: options.apiBaseUrl }),
       ...(options.oapiBaseUrl === undefined ? {} : { oapiBaseUrl: options.oapiBaseUrl }),
+      ...(options.allowedDownloadHosts === undefined ? {} : { allowedDownloadHosts: options.allowedDownloadHosts }),
       fetch: this.fetcher,
     })
   }
@@ -387,7 +556,7 @@ export class DingTalkStreamTransport implements DingTalkTransport {
     }
     const normalized = normalizeDingTalkRobotMessage(parsed)
     if (normalized === undefined) {
-      this.options.report?.('dingtalk4dsh: ignored unsupported non-text robot message')
+      this.options.report?.('dingtalk4dsh: ignored unsupported robot message')
       this.acknowledge(client, downstream.headers.messageId)
       return
     }
@@ -573,6 +742,33 @@ export class DingTalkStreamTransport implements DingTalkTransport {
     file: DingTalkOutboundFile,
   ): Promise<{ readonly messageId?: string } | void> {
     return await this.enqueueSend(target.conversationId, async () => await this.fileApi.sendFile(target, file))
+  }
+
+  async downloadResource(
+    fileKey: string,
+    options: DingTalkResourceDownloadOptions = {},
+  ): Promise<Buffer> {
+    if (this.fileApi.downloadMessageFile === undefined) {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_unavailable',
+        'DingTalk inbound media download is unavailable in this transport',
+        false,
+      )
+    }
+    const robotCode = options.robotCode ?? this.options.robotCode
+    if (robotCode === undefined || robotCode.trim() === '') {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_robot_code_missing',
+        'DingTalk robotCode is required to download inbound files; configure DINGTALK_ROBOT_CODE or use the inbound message payload robotCode',
+        false,
+      )
+    }
+    return await this.fileApi.downloadMessageFile({
+      downloadCode: fileKey,
+      robotCode,
+      ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    })
   }
 
   async stop(): Promise<void> {

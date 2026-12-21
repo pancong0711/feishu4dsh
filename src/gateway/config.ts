@@ -24,6 +24,13 @@ import {
 import type { FeishuTransportConfig } from '../adapter.js'
 import type { Locale } from '../strings.js'
 import type { TaskProgressMode } from '../integrations/she/task-fold.js'
+import {
+  DEFAULT_INBOUND_ATTACHMENT_COUNT,
+  DEFAULT_INBOUND_ATTACHMENT_LIMITS,
+  DEFAULT_INBOUND_ATTACHMENT_MAX_BYTES,
+  DEFAULT_INBOUND_ATTACHMENT_TOTAL_BYTES,
+  type InboundAttachmentLimits,
+} from '../attachments.js'
 
 /** Resolved platform settings used by channel-core. */
 export interface SheGatewayFeishuConfig extends FeishuTransportConfig {
@@ -52,6 +59,12 @@ export interface SheGatewayConfig {
   readonly progressThrottleMs?: number
   /** Optional loopback-only HTTP health endpoint. */
   readonly healthPort?: number
+  /**
+   * Inbound attachment limits for the Feishu SHE backend. Loaded from
+   * FEISHU4DSH_MAX_INBOUND_ATTACHMENT_* and defaulted when constructed
+   * directly by tests/embedders.
+   */
+  readonly inboundAttachments?: Partial<InboundAttachmentLimits>
 }
 
 export type SheGatewayConfigErrorCode =
@@ -168,6 +181,26 @@ export function loadSheGatewayConfig(
   const progressThrottleMs = positiveInteger(env, 'FEISHU4DSH_PROGRESS_THROTTLE_MS', 500, 0)
   const connectorId = valueOf(env, 'FEISHU4DSH_CONNECTOR_ID') ?? 'feishu4dsh'
   const instanceLabel = valueOf(env, 'FEISHU4DSH_INSTANCE_LABEL')
+  const inboundAttachments: InboundAttachmentLimits = {
+    maxBytes: positiveInteger(
+      env,
+      'FEISHU4DSH_MAX_INBOUND_ATTACHMENT_BYTES',
+      DEFAULT_INBOUND_ATTACHMENT_MAX_BYTES,
+      1,
+    ),
+    maxTotalBytes: positiveInteger(
+      env,
+      'FEISHU4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES',
+      DEFAULT_INBOUND_ATTACHMENT_TOTAL_BYTES,
+      1,
+    ),
+    maxCount: positiveInteger(
+      env,
+      'FEISHU4DSH_MAX_INBOUND_ATTACHMENTS',
+      DEFAULT_INBOUND_ATTACHMENT_COUNT,
+      1,
+    ),
+  }
   return {
     backend: 'she',
     connectorId,
@@ -195,6 +228,18 @@ export function loadSheGatewayConfig(
     progressHistoryLimit,
     progressThrottleMs,
     ...(healthPort === undefined ? {} : { healthPort }),
+    inboundAttachments,
+  }
+}
+
+/** Resolve inbound attachment limits, keeping hand-built configs compatible. */
+export function resolveInboundAttachmentLimits(
+  config: Pick<SheGatewayConfig, 'inboundAttachments'>,
+): InboundAttachmentLimits {
+  return {
+    maxBytes: config.inboundAttachments?.maxBytes ?? DEFAULT_INBOUND_ATTACHMENT_LIMITS.maxBytes,
+    maxTotalBytes: config.inboundAttachments?.maxTotalBytes ?? DEFAULT_INBOUND_ATTACHMENT_LIMITS.maxTotalBytes,
+    maxCount: config.inboundAttachments?.maxCount ?? DEFAULT_INBOUND_ATTACHMENT_LIMITS.maxCount,
   }
 }
 
@@ -274,6 +319,7 @@ export function safeGatewayConfigSummary(
     progressMode: config.progressMode ?? 'collapse',
     progressHistoryLimit: config.progressHistoryLimit ?? 50,
     progressThrottleMs: config.progressThrottleMs ?? 500,
+    inboundAttachments: resolveInboundAttachmentLimits(config),
     taskStateDir: config.taskStateDir,
     healthPort: config.healthPort ?? null,
   }

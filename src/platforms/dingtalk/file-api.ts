@@ -13,11 +13,18 @@
  */
 
 import { basename, extname } from 'node:path'
+import { DEFAULT_INBOUND_ATTACHMENT_MAX_BYTES } from '../../attachments.js'
 import { markdownToDocx } from './markdown-to-docx.js'
 import { DingTalkTransportError } from './errors.js'
 import type { DingTalkOutboundFile, DingTalkSendTarget } from './types.js'
 
 const SUPPORTED_DINGTALK_FILE_TYPES = new Set(['xlsx', 'pdf', 'zip', 'rar', 'doc', 'docx'])
+
+const DEFAULT_ALLOWED_DOWNLOAD_HOSTS: readonly string[] = [
+  'dingtalk.com',
+  'aliyuncs.com',
+  'alicdn.com',
+]
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -36,6 +43,15 @@ export interface PreparedDingTalkFile {
   readonly convertedFrom?: 'markdown'
 }
 
+export interface DingTalkInboundDownloadInput {
+  /** Opaque downloadCode from the robot message callback. */
+  readonly downloadCode: string
+  readonly robotCode: string
+  /** Hard byte cap enforced while reading the stream. */
+  readonly maxBytes?: number
+  readonly signal?: AbortSignal
+}
+
 export interface DingTalkFileApiOptions {
   readonly clientId: string
   readonly clientSecret: string
@@ -46,11 +62,19 @@ export interface DingTalkFileApiOptions {
   readonly now?: () => number
   readonly apiBaseUrl?: string
   readonly oapiBaseUrl?: string
+  /** Host suffixes trusted for DingTalk-issued download URLs. */
+  readonly allowedDownloadHosts?: readonly string[]
 }
 
 interface CachedToken {
   readonly value: string
   readonly expiresAt: number
+}
+
+function safeErrorText(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  // Never echo a signed download URL (its query may carry credentials).
+  return raw.replace(/https?:\/\/\S+/gi, '[REDACTED_URL]')
 }
 
 function safeFileName(value: string): string {
@@ -116,6 +140,7 @@ export class DingTalkFileApi {
   private readonly now: () => number
   private readonly apiBaseUrl: string
   private readonly oapiBaseUrl: string
+  private readonly allowedDownloadHosts: readonly string[]
   private apiToken: CachedToken | undefined
   private mediaToken: CachedToken | undefined
 
@@ -124,6 +149,205 @@ export class DingTalkFileApi {
     this.now = options.now ?? Date.now
     this.apiBaseUrl = (options.apiBaseUrl ?? 'https://api.dingtalk.com').replace(/\/+$/, '')
     this.oapiBaseUrl = (options.oapiBaseUrl ?? 'https://oapi.dingtalk.com').replace(/\/+$/, '')
+    const hosts = (options.allowedDownloadHosts ?? DEFAULT_ALLOWED_DOWNLOAD_HOSTS)
+      .map(host => host.trim().toLowerCase())
+      .filter(host => host !== '')
+    this.allowedDownloadHosts = hosts.length > 0 ? hosts : DEFAULT_ALLOWED_DOWNLOAD_HOSTS
+  }
+
+  private validateDownloadUrl(value: string): URL {
+    let url: URL
+    try {
+      url = new URL(value)
+    } catch {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_url_invalid',
+        'DingTalk returned an invalid inbound file download URL',
+        false,
+      )
+    }
+    if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_url_invalid',
+        'DingTalk inbound file download URL must be HTTPS without embedded credentials',
+        false,
+      )
+    }
+    const hostname = url.hostname.toLowerCase()
+    const trusted = this.allowedDownloadHosts.some(host =>
+      hostname === host || hostname.endsWith(`.${host}`))
+    if (!trusted) {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_host_not_allowed',
+        `DingTalk inbound file download host is not allowed: ${hostname}`,
+        false,
+      )
+    }
+    return url
+  }
+
+  private async readBoundedBody(response: Response, maxBytes: number): Promise<Buffer> {
+    const declared = Number(response.headers.get('content-length') ?? '')
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_file_too_large',
+        `DingTalk inbound file exceeds the ${String(maxBytes)} byte limit`,
+        false,
+      )
+    }
+    if (response.body === null) {
+      const buffer = Buffer.from(await response.arrayBuffer())
+      if (buffer.byteLength > maxBytes) {
+        throw new DingTalkTransportError(
+          'dingtalk_inbound_file_too_large',
+          `DingTalk inbound file exceeds the ${String(maxBytes)} byte limit`,
+          false,
+        )
+      }
+      return buffer
+    }
+    const reader = response.body.getReader()
+    const chunks: Buffer[] = []
+    let total = 0
+    try {
+      for (;;) {
+        const next = await reader.read()
+        if (next.done) break
+        const chunk = next.value
+        if (chunk === undefined) continue
+        total += chunk.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined)
+          throw new DingTalkTransportError(
+            'dingtalk_inbound_file_too_large',
+            `DingTalk inbound file exceeds the ${String(maxBytes)} byte limit`,
+            false,
+          )
+        }
+        chunks.push(Buffer.from(chunk))
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    return Buffer.concat(chunks, total)
+  }
+
+  /**
+   * Download one inbound DingTalk media file.
+   *
+   * The returned signed URL is validated against the trusted host allowlist,
+   * never logged, and the response body is read with a hard byte cap.
+   */
+  async downloadMessageFile(input: DingTalkInboundDownloadInput): Promise<Buffer> {
+    if (input.downloadCode.trim() === '') {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_failed',
+        'DingTalk inbound file downloadCode is empty',
+        false,
+      )
+    }
+    if (input.robotCode.trim() === '') {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_robot_code_missing',
+        'DingTalk robotCode is required to download inbound files; configure DINGTALK_ROBOT_CODE or use the inbound message payload robotCode',
+        false,
+      )
+    }
+    const token = await this.apiAccessToken()
+    const timeout = AbortSignal.timeout(20_000)
+    const requestSignal = input.signal === undefined
+      ? timeout
+      : AbortSignal.any([input.signal, timeout])
+    let response: Response
+    try {
+      response = await this.fetcher(`${this.apiBaseUrl}/v1.0/robot/messageFiles/download`, {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/json',
+          'x-acs-dingtalk-access-token': token,
+        },
+        body: JSON.stringify({
+          downloadCode: input.downloadCode,
+          robotCode: input.robotCode,
+        }),
+        signal: requestSignal,
+      })
+    } catch (error) {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_failed',
+        `DingTalk inbound file download request failed: ${safeErrorText(error)}`,
+        true,
+      )
+    }
+    const payload = await jsonRecord(response)
+    const code = payload === undefined ? undefined : stringField(payload, 'code')
+    if (!response.ok || (code !== undefined && code !== '0')) {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_failed',
+        `DingTalk inbound file download request failed: ${
+          payload === undefined
+            ? `HTTP ${String(response.status)}`
+            : stringField(payload, 'message') ?? code ?? `HTTP ${String(response.status)}`
+        }`,
+        response.status === 429 || response.status >= 500,
+        response.status,
+      )
+    }
+    const downloadUrl = payload === undefined
+      ? undefined
+      : stringField(payload, 'downloadUrl') ?? stringField(payload, 'url')
+    if (downloadUrl === undefined) {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_failed',
+        'DingTalk inbound file download response did not include downloadUrl',
+        false,
+      )
+    }
+    const url = this.validateDownloadUrl(downloadUrl)
+    const maxBytes = input.maxBytes ?? DEFAULT_INBOUND_ATTACHMENT_MAX_BYTES
+    const downloadTimeout = AbortSignal.timeout(30_000)
+    const downloadSignal = input.signal === undefined
+      ? downloadTimeout
+      : AbortSignal.any([input.signal, downloadTimeout])
+    let fileResponse: Response
+    try {
+      fileResponse = await this.fetcher(url.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        signal: downloadSignal,
+      })
+    } catch (error) {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_failed',
+        `DingTalk inbound file download failed: ${safeErrorText(error)}`,
+        true,
+      )
+    }
+    if (fileResponse.url !== '' && fileResponse.url !== url.toString()) {
+      // Re-check the final URL when fetch followed a redirect.
+      this.validateDownloadUrl(fileResponse.url)
+    }
+    if (!fileResponse.ok) {
+      await fileResponse.body?.cancel().catch(() => undefined)
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_failed',
+        `DingTalk inbound file download failed: HTTP ${String(fileResponse.status)}`,
+        fileResponse.status === 429 || fileResponse.status >= 500,
+        fileResponse.status,
+      )
+    }
+    try {
+      return await this.readBoundedBody(fileResponse, maxBytes)
+    } catch (error) {
+      if (error instanceof DingTalkTransportError) throw error
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_failed',
+        `DingTalk inbound file download failed: ${safeErrorText(error)}`,
+        true,
+      )
+    }
   }
 
   private async apiAccessToken(): Promise<string> {

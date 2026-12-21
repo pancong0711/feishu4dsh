@@ -15,7 +15,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { DingTalkInboundMessage } from './types.js'
+import type { DingTalkInboundMessage, DingTalkInboundResource } from './types.js'
 
 export interface DingTalkInboundSpool {
   save(message: DingTalkInboundMessage): Promise<void>
@@ -32,6 +32,34 @@ interface SpoolRecord extends recoveredDingTalkInboundSpoolEntry {
   readonly schema: 1
 }
 
+const INBOUND_RESOURCE_TYPES = new Set<DingTalkInboundResource['type']>([
+  'image',
+  'file',
+  'audio',
+  'video',
+  'sticker',
+])
+
+function validateResources(value: unknown): DingTalkInboundResource[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const resources: DingTalkInboundResource[] = []
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    if (typeof record.fileKey !== 'string' || record.fileKey.trim() === '') continue
+    if (typeof record.type !== 'string' || !INBOUND_RESOURCE_TYPES.has(record.type as DingTalkInboundResource['type'])) continue
+    resources.push({
+      type: record.type as DingTalkInboundResource['type'],
+      fileKey: record.fileKey,
+      ...(typeof record.fileName === 'string' ? { fileName: record.fileName } : {}),
+      ...(typeof record.durationMs === 'number' && Number.isFinite(record.durationMs)
+        ? { durationMs: record.durationMs }
+        : {}),
+    })
+  }
+  return resources.length > 0 ? resources : undefined
+}
+
 function validateMessage(value: unknown): DingTalkInboundMessage | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
@@ -41,12 +69,14 @@ function validateMessage(value: unknown): DingTalkInboundMessage | undefined {
   if (typeof record.senderId !== 'string' || record.senderId === '') return undefined
   if (typeof record.text !== 'string') return undefined
   if (typeof record.mentionedBot !== 'boolean') return undefined
+  const resources = validateResources(record.resources)
   return {
     messageId: record.messageId,
     conversationId: record.conversationId,
     conversationType: record.conversationType,
     senderId: record.senderId,
     text: record.text,
+    ...(resources === undefined ? {} : { resources }),
     mentionedBot: record.mentionedBot,
     ...(typeof record.senderName === 'string' ? { senderName: record.senderName } : {}),
     ...(typeof record.robotCode === 'string' ? { robotCode: record.robotCode } : {}),

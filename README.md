@@ -1,7 +1,7 @@
 # feishu4dsh · 飞书 / Lark / 钉钉通道 gateway
 
 面向 dsh / SHE 的多平台通道层：飞书消息、话题、卡片、文件与审批在飞书侧完成；
-钉钉首期提供 Stream Mode 文本双向。飞书仍是默认平台，钉钉通过显式配置启用。
+钉钉提供 Stream Mode 文本双向、入站文件/图片接收与出站文件发送。飞书仍是默认平台，钉钉通过显式配置启用。
 
 > **边界说明**：SHE agent control plane（任务队列、agent/sandbox/broker）在独立项目
 > `2611she`，SHE 自己负责会话→agent 路由与命令语义。feishu4dsh 只做平台通道。
@@ -91,13 +91,13 @@ bash scripts/install-user-services.sh --enable
 | 模型 | `/model` 切换、清单增删与点选、`/model effort` |
 | 上下文压缩 | `/compact [N] [问题]` |
 | 授权 | 发送人/群白名单、审批人名单（只收窄） |
-| 文件 | 入站 `inbox/`；`send_file` 出站，群聊逐次审批 |
+| 文件 | DSH：入站 `inbox/`；`send_file` 出站，群聊逐次审批。SHE：飞书/钉钉入站附件下载后上传到 SHE 并物化到沙箱，超限/失败明确报错；钉钉出站文件受 sampleFile 格式约束 |
 | 服务信息 | `/info` 只读展示插件版本、传输、工作区与 service/journal 命令 |
 | i18n | `locale: auto` 自动跟随读者语言 |
 | SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；消费 SHE 顶层审批事件并支持权限/任务执行审批卡与 resolve/cancel；不需要 `/she` |
 | 任务进度折叠 | SHE 任务按 taskId 聚合；Feishu 用可更新状态卡，DingTalk 首期用终态文本摘要；最终正文/final artifact 各发送一次 |
 | 多平台选择 | `channel: feishu`（默认）/ `channel: dingtalk`；同一套 connector identity、capability、状态和 DSH/SHE backend |
-| 钉钉文本 | DSH 与 SHE 均可接入 DingTalk Stream Mode；首期文本/Markdown 双向，卡片/文件/审批后续补齐 |
+| 钉钉通道 | DSH 与 SHE 均可接入 DingTalk Stream Mode；文本/Markdown 双向、入站文件/图片/音视频与出站文件；卡片/审批/图片出站仍明确降级 |
 
 ## SHE 模式快速开始
 
@@ -116,16 +116,18 @@ feishu4dsh-gateway
 - 普通文本 → SHE `GatewayMessageEvent`，直接进入 SHE；
 - SHE 顶层 `approval` 事件 → 飞书权限/任务执行审批卡；按钮只提交 canonical once option，
   点击后按真实 `feishu:<open_id>` actor 调用 resolve/cancel（配置 HMAC 密钥时签名）；
-- 0.28.1：dsh `0.2.1-rc.2` / `0.3.0-rc.2` 双代适配（R81 真机修正后）；0.27.3 起依赖 SHE 正式 packages `v0.1.4-packages.1`
-  （`@she/protocol 0.1.3` / `@she/client 0.1.4`），审批类型与 signed actor client 均来自公开包；
+- 0.29.0：dsh `0.2.1-rc.2` / `0.3.0-rc.2` 双代适配；依赖 SHE 正式 packages `v0.1.5-packages.1`
+  （`@she/protocol 0.1.3` / `@she/client 0.1.5`），`@she/client 0.1.5` 提供真实 `uploadAttachment`；
 - 以 `/` 开头的输入 → 原文作为 `GatewayCommandInvocation` 透传，具体命令由 SHE 定义；
 - 不再使用 `/she` 作为入口；
 - 一个飞书 App 只能运行一个后端，不能同时启动 SHE 内置 gateway 与 feishu4dsh；
 - SHE 已提供 `/v1/messages`、conversation → topic/task 路由与 message 回执；
   feishu4dsh 用 `taskId/topicId` 把后续 task/artifact 事件关联回原飞书会话；
-  剩余多 agent/`/agent`/`/new`、入站附件与真机验收，详见 [docs/CONFIG.md](docs/CONFIG.md)；
-- 本轮入站支持文本与斜杠命令；图片/文件入站仍需 SHE attachment upload 契约，
-  不会伪装为已支持。
+  剩余多 agent/`/agent`/`/new` 与真机验收，详见 [docs/CONFIG.md](docs/CONFIG.md)；
+- 飞书与钉钉入站均支持文本、斜杠命令与文件/图片/音视频附件：connector 下载平台资源字节，
+  按计数/单文件/总量上限校验后上传 SHE，并把 `AttachmentRef[]` 带入 message/command 事件；
+  任一失败都会回明确错误，不发送只有占位符的消息。默认单文件 10 MiB、总量 20 MiB、最多 10 个，
+  与 SHE `SHE_ATTACHMENT_MAX_BYTES` 对齐；详见 [docs/CONFIG.md](docs/CONFIG.md)。
 
 状态与 headless 运维：
 
@@ -166,8 +168,12 @@ dingtalk4dsh-gateway
 DSH profile：把 `channel` 设为 `dingtalk`，并配置 `dingtalkClientId` /
 `dingtalkClientSecret` / `dingtalkRobotCode`。飞书默认路径不变。
 
-钉钉首期只声明 `text.inbound`、`text.outbound`、`markdown.outbound`；
-卡片、文件、审批、图片和主动推送会明确降级或报 unsupported，不会伪装为已支持。
+钉钉声明 `text.inbound`、`text.outbound`、`markdown.outbound`；当 transport 支持入站下载时
+额外声明 `file.inbound`、`image.inbound`（`file`/`picture`/`audio`/`video`/`richText` 回调经
+`POST /v1.0/robot/messageFiles/download` 下载并复用共享附件管线上传 SHE / 落 DSH inbox），
+artifactReader + `sendFile` 可用时声明 `file.outbound`。卡片、审批、图片出站、reaction 和
+主动推送仍会明确降级或报 unsupported，不会伪装为已支持。入站媒体下载强制 HTTPS + host
+白名单（`DINGTALK_ALLOWED_DOWNLOAD_HOSTS`）并受单文件/总量/数量上限约束。
 `sessionWebhook` 只保存在 connector 进程内，不进入 SHE 数据库、日志或 agent prompt。
 
 ## 安全边界（要点）
@@ -175,7 +181,7 @@ DSH profile：把 `channel` 设为 `dingtalk`，并配置 `dingtalkClientId` /
 - 白名单/审批人只收窄，不放行；
 - 审批超时 fail-closed；
 - 出站文件做词法 + realpath 校验，防 symlink 逃逸；
-- 入站文件统一进入 `<workspace>/.feishu4dsh/inbox/`；
+- 入站文件统一进入 `<workspace>/.feishu4dsh/inbox/`；钉钉下载 URL 强制 HTTPS + host 白名单并限制大小，签名 URL 不落日志；
 - 群聊出站文件必须审批；
 - 工作区切换只允许默认/已注册/`workspaceRoots` 内路径；
 - 不在 dsh web 中驱动飞书通道创建的 `feishu-*` 会话（单写入方约定）。

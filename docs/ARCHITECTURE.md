@@ -91,9 +91,10 @@ Connector Core
 |---|---|---|
 | `src/adapter.ts` | 组装 `LarkChannel`、webhook 端点，暴露窄接口 `ChannelPort` | `gateway/platforms/feishu.py` 的传输职责 |
 | `src/connector/**` | 平台中立 connector 契约：identity、event envelope、capability 集和有界去重；不依赖平台 SDK/dsh/SHE | 通用 connector core |
+| `src/attachments.ts` | 平台中立入站附件管线：数量/单文件/总量上限、文件名安全归一化、mediaType 推断、先全量下载再按序上传的结构化错误；飞书与钉钉共用 | 通用入站媒体处理 |
 | `src/channel/capabilities.ts` | 平台无关的 channel capability 声明、能力协商 helper 与文本降级；不 import Feishu SDK/dsh/control-plane | 通用 platform capability 契约 |
 | `src/channel/core.ts` | 可复用 Feishu channel-core：`FeishuTransportConfig` + ACL → `ChannelPort`/`Authorization`；dsh 插件与 SHE standalone gateway 共用 | 平台通道核心 |
-| `src/gateway/**` | standalone `feishu4dsh-gateway`：SHE 模式入口、普通消息直传、卡片交互、RenderIntent、artifact 文件审批与 health | 外置 control-plane gateway |
+| `src/gateway/**` | standalone `feishu4dsh-gateway`：SHE 模式入口、普通消息/命令直传、飞书入站附件下载→SHE 上传、卡片交互、RenderIntent、artifact 文件审批与 health | 外置 control-plane gateway |
 | `src/channel/index.ts` | 飞书通道能力的稳定 facade：capability、入站/出站类型、ACL、卡片、文件安全原语；不暴露 dsh/control-plane 业务状态 | 通用 channel capability 层 |
 | `src/bridge.ts` | 对接层：消息↔会话↔Agent、回复渲染、审批、命令、媒体、工作区切换 | 移植指南中的「胶水代码层」 |
 | `src/sessions.ts` | 会话身份 **(scope × workspace × generation)** → 确定性 agentKey/sessionId；`/new` 代数递增 | Hermes 的会话隔离/话题隔离 |
@@ -109,8 +110,8 @@ Connector Core
 | `src/card-menu.ts` | 交互菜单纯逻辑：菜单注册表（每 scope×kind 一张活卡/TTL）、分页、四类选择卡构建（R32） | Hermes 交互卡片 |
 | `src/host.ts` | dsh 宿主服务的窄契约（唯一适配面） | —（dsh 特有） |
 | `src/runtime.ts` | Cordis `apply`：bootstrap、settings、端口装配、拆卸 | —（dsh 特有） |
-| `src/integrations/she/**` | SHE `gateway.v1` 适配库：config/client、消息/命令/交互映射、RenderIntent→飞书、artifact、事件 cursor/快照恢复、任务进度折叠（`task-fold*`）、审批事件/卡片/动作（`approval-*`）；只依赖 `@she/protocol`/`@she/client` 与公开 HTTP 契约，不承载 SHE 业务状态 | 外置 control-plane channel adapter |
-| `src/platforms/dingtalk/**` | DingTalk Stream Mode 平台层：SDK、消息归一化、耐久入站 spool/同会话 FIFO、TTL sessionWebhook target registry、机器人 OpenAPI 文件上传/发送、SHE adapter、DSH ChannelPort、headless CLI/status；SessionWebhook 原文不进入 SHE | 钉钉平台 adapter |
+| `src/integrations/she/**` | SHE `gateway.v1` 适配库：config/client、消息/命令/交互映射、入站附件上传桥（`inbound-attachments`）、RenderIntent→飞书、artifact、事件 cursor/快照恢复、任务进度折叠（`task-fold*`）、审批事件/卡片/动作（`approval-*`）；只依赖 `@she/protocol`/`@she/client` 与公开 HTTP 契约，不承载 SHE 业务状态 | 外置 control-plane channel adapter |
+| `src/platforms/dingtalk/**` | DingTalk Stream Mode 平台层：SDK、文本/文件/图片/音视频/富文本消息归一化、入站 `messageFiles/download`（robotCode + host 白名单 + 流式限额）、耐久入站 spool/同会话 FIFO、TTL sessionWebhook target registry、机器人 OpenAPI 文件上传/发送、SHE adapter（复用共享附件管线）、DSH ChannelPort（`downloadResource`）、headless CLI/status；SessionWebhook 原文不进入 SHE | 钉钉平台 adapter |
 
 ## 4. 能力映射：Hermes 飞书适配器 → 本插件
 

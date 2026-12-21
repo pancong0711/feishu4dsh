@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { loadSheGatewayConfig, SheGatewayConfigError } from '../src/gateway/config.js'
+import {
+  loadSheGatewayConfig,
+  safeGatewayConfigSummary,
+  SheGatewayConfigError,
+} from '../src/gateway/config.js'
 
 const base = {
   FEISHU_APP_ID: 'cli_test',
@@ -21,6 +25,9 @@ describe('standalone SHE gateway config', () => {
       SHE_APPROVAL_ACTOR_SECRET_FILE: '/home/demo/.config/she/approval-actor.secret',
       FEISHU4DSH_HEALTH_PORT: '9090',
       FEISHU4DSH_MAX_SEND_FILE_BYTES: '1234',
+      FEISHU4DSH_MAX_INBOUND_ATTACHMENT_BYTES: '12345',
+      FEISHU4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES: '23456',
+      FEISHU4DSH_MAX_INBOUND_ATTACHMENTS: '7',
       FEISHU4DSH_PROGRESS_MODE: 'compact',
       FEISHU4DSH_PROGRESS_HISTORY_LIMIT: '20',
       FEISHU4DSH_PROGRESS_THROTTLE_MS: '750',
@@ -46,7 +53,28 @@ describe('standalone SHE gateway config', () => {
       progressMode: 'compact',
       progressHistoryLimit: 20,
       progressThrottleMs: 750,
+      inboundAttachments: {
+        maxBytes: 12345,
+        maxTotalBytes: 23456,
+        maxCount: 7,
+      },
     })
+  })
+
+  it('defaults inbound attachment limits to SHE-aligned values and reports them safely', () => {
+    const config = loadSheGatewayConfig(base)
+    expect(config.inboundAttachments).toEqual({
+      maxBytes: 10 * 1024 * 1024,
+      maxTotalBytes: 20 * 1024 * 1024,
+      maxCount: 10,
+    })
+    const summary = safeGatewayConfigSummary(config)
+    expect(summary.inboundAttachments).toEqual({
+      maxBytes: 10 * 1024 * 1024,
+      maxTotalBytes: 20 * 1024 * 1024,
+      maxCount: 10,
+    })
+    expect(JSON.stringify(summary)).not.toContain('secret')
   })
 
   it('refuses the dsh backend in the standalone binary', () => {
@@ -58,6 +86,12 @@ describe('standalone SHE gateway config', () => {
     expect(() => loadSheGatewayConfig({})).toThrow('FEISHU_APP_ID and FEISHU_APP_SECRET are required')
     expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_MAX_SEND_FILE_BYTES: '0' }))
       .toThrow('FEISHU4DSH_MAX_SEND_FILE_BYTES must be an integer >= 1')
+    expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_MAX_INBOUND_ATTACHMENT_BYTES: '0' }))
+      .toThrow('FEISHU4DSH_MAX_INBOUND_ATTACHMENT_BYTES must be an integer >= 1')
+    expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES: '1.5' }))
+      .toThrow('FEISHU4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES must be an integer >= 1')
+    expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_MAX_INBOUND_ATTACHMENTS: 'ten' }))
+      .toThrow('FEISHU4DSH_MAX_INBOUND_ATTACHMENTS must be an integer >= 1')
     expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_PROGRESS_MODE: 'loud' }))
       .toThrow('FEISHU4DSH_PROGRESS_MODE must be collapse, compact or verbose')
     expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_TASK_STATE_DIR: 'relative/path' }))

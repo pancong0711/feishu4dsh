@@ -8,6 +8,7 @@
  * @module feishu4dsh/gateway/she-gateway
  */
 
+import type { AttachmentRef } from '@she/protocol'
 import { mayApprove } from '../acl.js'
 import type { CardActionEvent, ChannelPort, NormalizedMessage } from '../adapter.js'
 import {
@@ -20,6 +21,11 @@ import {
   type SheProbeSuccess,
 } from '../integrations/she/client.js'
 import { commandInvocationFromFeishu, type FeishuSheContext } from '../integrations/she/gateway.js'
+import { createSheArtifactReader } from '../integrations/she/artifact-reader.js'
+import {
+  collectSheInboundAttachments,
+  formatSheInboundAttachmentError,
+} from '../integrations/she/inbound-attachments.js'
 import { chatIdOf, chatTypeOf, createFeishuSheRenderPort } from '../integrations/she/feishu-port.js'
 import { parseSheCardInteraction } from '../integrations/she/render.js'
 import {
@@ -35,7 +41,8 @@ import {
   type SheRuntimeStartResult,
 } from '../integrations/she/index.js'
 import { strings } from '../strings.js'
-import type { SheGatewayConfig } from './config.js'
+import { resolveInboundAttachmentLimits, type SheGatewayConfig } from './config.js'
+import type { InboundAttachmentResource } from '../attachments.js'
 import type { TaskFoldStore } from '../integrations/she/task-fold.js'
 import { statusErrorOf, type ConnectorStatusError, type ConnectorStatusV1, type ConnectorProcessState } from '../platforms/connector-status.js'
 import { FeishuFileApprovalBroker } from './approval.js'
@@ -195,13 +202,7 @@ export class SheGateway {
       version: options.version,
       port: renderPort,
       locale: options.config.feishu.locale,
-      artifactReader: async artifact => {
-        const client = this.activeClient
-        if (client?.downloadArtifact === undefined) {
-          throw new Error('SHE client does not expose artifact download')
-        }
-        return await client.downloadArtifact(artifact.id)
-      },
+      artifactReader: createSheArtifactReader(() => this.activeClient),
     })
     this.adapter = adapter
     const approvalActions = options.createApprovalClient?.(options.config.she)
@@ -420,20 +421,90 @@ export class SheGateway {
   }
 
   private async handleMessage(message: NormalizedMessage): Promise<void> {
+    const resources = (message.resources ?? []) as readonly InboundAttachmentResource[]
     const text = message.content.trim()
-    if (text === '') return
+    if (text === '' && resources.length === 0) return
     this.lastInboundAt = Date.now()
     this.reconnecting = false
     this.chatKinds.set(message.chatId, message.chatType)
     const context = contextOf(message, { ...this.options.config, version: this.options.version })
+
+    let attachments: readonly AttachmentRef[] | undefined
+    if (resources.length > 0) {
+      try {
+        attachments = await this.collectInboundAttachments(message, resources)
+      } catch (error) {
+        await this.notifyInboundAttachmentFailure(message, error)
+        return
+      }
+    }
+
     if (text.startsWith('/')) {
       await this.runtime.dispatchInbound(commandInvocationFromFeishu({
         ...context,
         rawCommand: text,
+        ...(attachments === undefined ? {} : { attachments }),
       }))
       return
     }
-    await this.runtime.handleFeishuMessage({ ...context, text })
+    await this.runtime.handleFeishuMessage({
+      ...context,
+      text,
+      ...(attachments === undefined ? {} : { attachments }),
+    })
+  }
+
+  /**
+   * Download every Feishu resource and upload its bytes to SHE.
+   *
+   * The shared pipeline enforces size/count limits and uploads only after all
+   * downloads succeed; the gateway never submits a placeholder-only event
+   * when any attachment step fails.
+   */
+  private async collectInboundAttachments(
+    message: NormalizedMessage,
+    resources: readonly InboundAttachmentResource[],
+  ): Promise<readonly AttachmentRef[]> {
+    const messageId = typeof message.messageId === 'string' && message.messageId.trim() !== ''
+      ? message.messageId
+      : undefined
+    return await collectSheInboundAttachments({
+      resources,
+      ...(messageId === undefined ? {} : { messageId }),
+      limits: resolveInboundAttachmentLimits(this.options.config),
+      beforeDownload: () => this.runtime.assertAttachmentUploadSupported(),
+      download: async ({ resource, downloadType, messageId: scopedMessageId }) =>
+        await this.core.port.downloadResource(resource.fileKey, downloadType, scopedMessageId),
+      upload: async input => await this.runtime.uploadAttachment(input),
+    })
+  }
+
+  /** Tell the originating chat why an attachment could not be delivered. */
+  private async notifyInboundAttachmentFailure(
+    message: NormalizedMessage,
+    error: unknown,
+  ): Promise<void> {
+    const text = formatSheInboundAttachmentError(error, this.options.config.feishu.locale)
+    this.options.report(
+      `feishu4dsh gateway: inbound attachment failed (${message.messageId ?? '?'}): ${error instanceof Error ? error.message : String(error)}`,
+    )
+    const messageId = typeof message.messageId === 'string' && message.messageId.trim() !== ''
+      ? message.messageId
+      : undefined
+    try {
+      await this.core.port.send(
+        message.chatId,
+        { text },
+        messageId === undefined ? undefined : { replyTo: messageId, replyInThread: true },
+      )
+      this.lastOutboundAt = Date.now()
+      this.transportError = null
+    } catch (sendError) {
+      this.transportError = statusErrorOf(sendError, 'feishu_send_failed', '检查飞书 App 权限、机器人能力与长连接状态')
+      this.options.report(
+        `feishu4dsh gateway: inbound attachment error could not be sent: ${sendError instanceof Error ? sendError.message : String(sendError)}`,
+      )
+    }
   }
 
   private async handleCardAction(event: CardActionEvent): Promise<void> {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DingTalkDshPort, cardTextFallback } from '../src/platforms/dingtalk/dsh-port.js'
-import type { DingTalkInboundMessage, DingTalkTransport, DingTalkTransportStatus } from '../src/platforms/dingtalk/index.js'
+import type { DingTalkInboundMessage, DingTalkResourceDownloadOptions, DingTalkTransport, DingTalkTransportStatus } from '../src/platforms/dingtalk/index.js'
 import type { Authorization } from '../src/acl.js'
 
 class FakeDingTalkTransport implements DingTalkTransport {
@@ -25,6 +25,9 @@ class FakeDingTalkTransport implements DingTalkTransport {
   }
   async sendFile(target: Record<string, unknown>, file: { fileName: string; bytes: Uint8Array }): Promise<void> {
     this.sentFiles.push({ target, fileName: file.fileName, bytes: file.bytes })
+  }
+  async downloadResource(_fileKey: string, _options?: DingTalkResourceDownloadOptions): Promise<Buffer> {
+    throw new Error('not implemented in fake')
   }
   status(): DingTalkTransportStatus {
     return { connected: this.connected, lastError: null, lastInboundAt: null, reconnecting: false }
@@ -172,5 +175,57 @@ describe('DingTalk DSH port', () => {
   it('extracts readable text from nested card payloads', () => {
     expect(cardTextFallback({ header: { title: { content: 'Title' } }, body: { text: 'Body' } }))
       .toBe('Title\nBody')
+  })
+
+
+  it('normalizes inbound resources and downloads them with message robotCode', async () => {
+    const transport = new FakeDingTalkTransport()
+    const downloads: Array<{ fileKey: string; options?: DingTalkResourceDownloadOptions }> = []
+    transport.downloadResource = async (fileKey, options) => {
+      downloads.push({ fileKey, ...(options === undefined ? {} : { options }) })
+      return Buffer.from('downloaded-file')
+    }
+    const port = new DingTalkDshPort({
+      connectorId: 'dingtalk-owner',
+      transport,
+      authorization: auth(),
+      requireMention: false,
+      maxInboundDownloadBytes: 64,
+    })
+    const messages: Array<Record<string, unknown>> = []
+    port.on('message', message => { messages.push(message as Record<string, unknown>) })
+    await port.connect()
+    transport.emit(inbound({
+      messageId: 'm-file',
+      robotCode: 'robot-1',
+      text: '<file key="dc-1" name="project.zip"/>',
+      resources: [{ type: 'file', fileKey: 'dc-1', fileName: 'project.zip' }],
+    }))
+    expect(messages[0]).toMatchObject({
+      messageId: 'm-file',
+      content: '<file key="dc-1" name="project.zip"/>',
+      resources: [{ type: 'file', fileKey: 'dc-1', fileName: 'project.zip' }],
+    })
+    await expect(port.downloadResource('dc-1', 'file', 'm-file')).resolves.toEqual(Buffer.from('downloaded-file'))
+    expect(downloads).toEqual([{
+      fileKey: 'dc-1',
+      options: { robotCode: 'robot-1', maxBytes: 64 },
+    }])
+    await port.disconnect()
+  })
+
+  it('fails clearly when the DingTalk transport cannot download inbound media', async () => {
+    const transport = new FakeDingTalkTransport()
+    transport.downloadResource = undefined
+    const port = new DingTalkDshPort({
+      connectorId: 'dingtalk-owner',
+      transport,
+      authorization: auth(),
+      requireMention: false,
+    })
+    await port.connect()
+    await expect(port.downloadResource('dc-1', 'file', 'm1'))
+      .rejects.toMatchObject({ code: 'dingtalk_inbound_download_unavailable' })
+    await port.disconnect()
   })
 })

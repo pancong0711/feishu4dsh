@@ -19,6 +19,7 @@ export {
   DingTalkConfigError,
   loadDingTalkGatewayConfig,
   resolveDingTalkConnectorEnvironment,
+  resolveDingTalkInboundAttachmentLimits,
   safeDingTalkConfigSummary,
 } from './config.js'
 export type { DingTalkGatewayConfig, ResolvedConnectorEnvironment } from './config.js'
@@ -46,7 +47,11 @@ export { describeDingTalkNetworkError, postJsonToDingTalkWebhook } from './webho
 export type { DingTalkWebhookResponse } from './webhook-http.js'
 export { DingTalkTransportError } from './errors.js'
 export { DingTalkFileApi, prepareDingTalkFile } from './file-api.js'
-export type { DingTalkFileApiOptions, PreparedDingTalkFile } from './file-api.js'
+export type {
+  DingTalkFileApiOptions,
+  DingTalkInboundDownloadInput,
+  PreparedDingTalkFile,
+} from './file-api.js'
 export { markdownToDocx } from './markdown-to-docx.js'
 export { ConversationQueue } from './conversation-queue.js'
 export { FileDingTalkInboundSpool } from './inbound-spool.js'
@@ -55,8 +60,11 @@ export type { DingTalkStreamTransportOptions } from './stream-transport.js'
 export type {
   DingTalkConversationType,
   DingTalkInboundMessage,
+  DingTalkInboundResource,
+  DingTalkInboundResourceType,
   DingTalkOutboundFile,
   DingTalkRenderPort,
+  DingTalkResourceDownloadOptions,
   DingTalkSendTarget,
   DingTalkTransport,
   DingTalkTransportStatus,

@@ -196,6 +196,9 @@ feishu4dsh-gateway
 | `SHE_APPROVAL_ACTOR_SECRET_FILE` | 未设置 | 可选审批 actor HMAC 共享密钥文件；设置后按 SHE 规则签名 resolve/cancel，文件须 0600/0400，异常时 fail closed |
 | `SHE_CURSOR_FILE` | `$XDG_STATE_HOME/feishu4dsh/she-events.cursor` | 事件游标，0600 原子写 |
 | `FEISHU4DSH_MAX_SEND_FILE_BYTES` | 20 MiB | SHE artifact 发送上限 |
+| `FEISHU4DSH_MAX_INBOUND_ATTACHMENT_BYTES` | `10485760`（10 MiB） | 单个入站资源下载上限；默认与 SHE `SHE_ATTACHMENT_MAX_BYTES` 对齐 |
+| `FEISHU4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES` | `20971520`（20 MiB） | 单条消息所有入站附件总字节上限 |
+| `FEISHU4DSH_MAX_INBOUND_ATTACHMENTS` | `10` | 单条消息最多处理的资源数 |
 | `FEISHU4DSH_APPROVAL_TIMEOUT_MS` | 300000 | 群聊文件审批超时（fail-closed） |
 | `FEISHU4DSH_HEALTH_PORT` | 未启用 | 可选 `127.0.0.1` 状态端口：`/health`（liveness）、`/status`（完整状态）、`/ready`（readiness） |
 | `FEISHU4DSH_ENV_FILE` | 未设置 | 可选 0600 env 文件绝对路径；也可用 `--env-file <path>`。connector 自己读取，companion 只传路径 |
@@ -215,12 +218,37 @@ feishu4dsh-gateway
   conversation 建立独立 topic/task，返回 `taskId/topicId` 供 transport correlation；
 - feishu4dsh 把 `taskId/topicId` 映射回原 RenderTarget，普通消息后续 task/artifact
   可回到原飞书会话；
-- 多 agent/`/agent`/`/new`、入站媒体 attachment upload 与真机验收仍待后续。
+- 多 agent/`/agent`/`/new` 与真机验收仍待后续；飞书与钉钉入站附件上传已实现（分别见下节与钉钉章节）。
+
+### 飞书入站附件（SHE 直连）
+
+收到图片/文件/音频/视频等资源消息时，connector 用 `messageId + fileKey` 调用飞书消息域资源接口
+（`resource.type === 'image'` 用 `image`，其余用 `file`），按上限校验后上传到 SHE
+`POST /v1/attachments`，再把返回的 `AttachmentRef[]` 放入 `GatewayMessageEvent.attachments` /
+`GatewayCommandInvocation.attachments`。文本（含 `<file .../>`、`![image](...)` 占位符）保持原样；
+带 `attachments` 时 SHE 不再按旧占位符规则拒绝。
+
+- 单条消息先下载全部资源并校验数量/单文件/总量，再按原顺序上传；任一环节失败都不提交消息，
+  而是向原会话发送包含阶段、文件名与原因的明确错误；
+- 文件名只保留 basename，去 NUL/控制字符，最长截断到 120 字符并尽量保留扩展名；
+  `mediaType` 按扩展名或文件头推断，无法判断时省略；
+- 默认单文件 10 MiB 与 SHE `SHE_ATTACHMENT_MAX_BYTES` 对齐；需要更大文件时两侧同步调整。
+  出站 `FEISHU4DSH_MAX_SEND_FILE_BYTES` 与入站限制相互独立；
+- 旧 `@she/client` 不支持 `uploadAttachment` 时返回“当前 @she/client 不支持入站附件上传”，
+  不会发送只有占位符的消息；文件字节不落 connector 磁盘、不写日志；
+- SHE 侧把附件物化到沙箱只读 `/inbox/attachments/<taskId>/`（host workspace 为
+  `.she/attachments/<taskId>/`），`/mailbox show <message-id>` 可查看附件引用；
+- `file.inbound` capability 自此真实代表飞书 SHE backend 的入站文件上传；
+- 钉钉方向：已通过同一共享管线接入入站 file/picture/audio/video/richText 回调，下载走
+  机器人 `messageFiles/download`，上传仍走 `SheIntegrationRuntime.uploadAttachment()`；详见
+  下方「钉钉 standalone gateway」章节。`file.inbound` / `image.inbound` 仅在 transport
+  支持下载时声明。
 
 兼容矩阵（当前联调基线）：
 
 | feishu4dsh | @she/protocol | @she/client | gateway protocol | 备注 |
 |---|---|---|---|---|
+| 0.29.0 | 0.1.3 | 0.1.5 | `gateway.v1` | SHE `v0.1.5-packages.1`；飞书 + 钉钉入站附件上传（`/v1/attachments`）；真实 `@she/client.uploadAttachment` 门禁 |
 | 0.26.x | 0.1.2 | 0.1.3 | `gateway.v1` | SHE `v0.1.3-packages.1` 正式 tarball；事件流不再继承 30s HTTP timeout；task event fixtures、artifact kind/final、task.failed outcome |
 | 0.25.x | 0.1.2 | 0.1.2 | `gateway.v1` | task event fixtures、artifact kind/final、task.failed outcome |
 | 0.23.x–0.24.x | 0.1.1 | 0.1.2 | `gateway.v1` | SHE `v0.1.1-packages.1` tarball；原生 `client.message()` 与 `GatewayMessageResult` |
@@ -297,7 +325,7 @@ dingtalk4dsh-gateway --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `DINGTALK_CLIENT_ID` / `DINGTALK_CLIENT_SECRET` | — | 必填；只保存在 connector 进程 |
-| `DINGTALK_ROBOT_CODE` | — | 机器人 code；首期文本不依赖，后续主动推送/卡片使用 |
+| `DINGTALK_ROBOT_CODE` | — | 机器人 code；出站文件与入站媒体下载需要它，或使用 Stream 入站 payload 自带 robotCode |
 | `DINGTALK_CONNECTOR_ID` | `dingtalk4dsh` | 稳定 connector 实例 id |
 | `DINGTALK_INSTANCE_LABEL` | — | 状态展示标签 |
 | `DINGTALK_REQUIRE_MENTION` | `true` | 群聊是否必须 @ 机器人 |
@@ -309,6 +337,10 @@ dingtalk4dsh-gateway --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 | `DINGTALK4DSH_PROGRESS_HISTORY_LIMIT` | `50` | 折叠历史上限（>=1） |
 | `DINGTALK4DSH_PROGRESS_THROTTLE_MS` | `500` | 状态更新节流（>=0） |
 | `DINGTALK4DSH_TASK_STATE_DIR` | cursor 同目录 `tasks/` | TaskFoldState 持久化目录 |
+| `DINGTALK_ALLOWED_DOWNLOAD_HOSTS` | `dingtalk.com,aliyuncs.com,alicdn.com` | 机器人签名下载 URL 的 host 白名单，逗号分隔；校验 HTTPS 且拒绝内嵌凭据 |
+| `DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_BYTES` | `10485760`（10 MiB） | 单个入站媒体下载上限；与 SHE `SHE_ATTACHMENT_MAX_BYTES` 对齐 |
+| `DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES` | `20971520`（20 MiB） | 单条消息所有入站附件总字节上限 |
+| `DINGTALK4DSH_MAX_INBOUND_ATTACHMENTS` | `10` | 单条消息最多处理的资源数 |
 | `SHE_CONTROL_SOCKET` / `SHE_TOKEN_FILE` / `SHE_TIMEOUT_MS` | 同飞书 | SHE gateway.v1 连接 |
 | `DINGTALK_SHE_CURSOR_FILE` | `$XDG_STATE_HOME/dingtalk4dsh/she-events.cursor` | 事件游标，0600 原子写 |
 
@@ -321,12 +353,25 @@ dingtalk4dsh-gateway --doctor-json --env-file ~/.config/dingtalk4dsh/dingtalk4ds
 dingtalk4dsh-gateway --status-json --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 ```
 
-首期能力：`text.inbound`、`text.outbound`、`markdown.outbound`。卡片、文件、审批、
-图片、reaction 和主动推送不声明支持；收到不支持的 RenderIntent 时返回可读文本或明确
-错误，不静默丢弃。`sessionWebhook` 只在 connector 内存中用于回复，不写入状态、日志、
-SHE 数据库或 agent prompt。
+能力：`text.inbound`、`text.outbound`、`markdown.outbound`；transport 支持入站媒体下载时
+声明 `file.inbound`、`image.inbound`；artifactReader 与 `sendFile` 同时可用时声明
+`file.outbound`。卡片、审批、图片出站、reaction 和主动推送不声明支持；收到不支持的
+RenderIntent 时返回可读文本或明确错误，不静默丢弃。`sessionWebhook` 只在 connector 内存中
+用于回复，不写入状态、日志、SHE 数据库或 agent prompt。
 
-DingTalk 同样复用 SHE 任务折叠核心，但首期文本能力不支持消息更新，因此：
+### 钉钉入站附件（SHE / DSH）
+
+- `normalizeDingTalkRobotMessage()` 支持 `file`、`picture`/`image`、`audio`、`video` 和
+  `richText` 回调，生成可读占位文本与有序 `resources`；`downloadCode` 作为不透明 `fileKey`；
+- 下载通过企业机器人 `POST /v1.0/robot/messageFiles/download`（`robotCode` + access token）
+  获取签名 URL 并流式读取；强制 HTTPS、host 白名单与 `maxBytes` 上限，签名 URL 不写日志/状态；
+- `resources` 随入站消息写入 0600 spool；SHE gateway 复用共享附件管线上传 SHE
+  `/v1/attachments` 并把 `AttachmentRef[]` 放入 message/command 事件；DSH 通过
+  `DingTalkDshPort` 映射 `resources` 并实现 `downloadResource()`；
+- 失败（下载/限额/上传/旧 client 不支持）向原会话发明确错误，不提交只有占位符的消息；
+- 真机前提：企业内部应用/机器人需具备机器人消息文件下载权限，实际租户回调字段需联调确认。
+
+DingTalk 同样复用 SHE 任务折叠核心，但文本能力不支持消息更新，因此：
 
 - accepted/progress/tool/reasoning 只进入内存 TaskFoldState，不逐条发消息；
 - 终态发送一条紧凑状态摘要；

@@ -20,16 +20,16 @@ describe('connector release compatibility declaration', () => {
       connector: { version: string; releaseTag: string; gatewayProtocol: string }
       dependencies: Record<string, { version: string; pin: string; sha256: string }>
     }
-    expect(pkg.version).toBe('0.28.1')
+    expect(pkg.version).toBe('0.29.0')
     expect(compat.connector).toMatchObject({
-      version: '0.28.1',
-      releaseTag: 'connector-v0.28.1',
+      version: '0.29.0',
+      releaseTag: 'connector-v0.29.0',
       gatewayProtocol: 'gateway.v1',
     })
     expect(pkg.she).toMatchObject({
       gatewayProtocol: 'gateway.v1',
       protocolVersion: '0.1.3',
-      clientVersion: '0.1.4',
+      clientVersion: '0.1.5',
       compatibility: './compatibility.json',
     })
     expect(pkg.files).toContain('lib')
@@ -37,7 +37,7 @@ describe('connector release compatibility declaration', () => {
     for (const [name, expected] of Object.entries(compat.dependencies)) {
       const actual = pkg.optionalDependencies[name]
       expect(actual).toBe(expected.pin)
-      expect(actual).toMatch(/^https:\/\/github\.com\/pancong0711\/she\/releases\/download\/v0\.1\.4-packages\.1\/.+\.tgz$/)
+      expect(actual).toMatch(/^https:\/\/github\.com\/pancong0711\/she\/releases\/download\/v0\.1\.5-packages\.1\/.+\.tgz$/)
       expect(expected.sha256).toMatch(/^[a-f0-9]{64}$/)
     }
   })
@@ -60,11 +60,11 @@ describe('connector release compatibility declaration', () => {
       matrix: Array<Record<string, string>>
     }
     expect(compat.matrix[0]).toMatchObject({
-      connector: '0.28.1',
-      sheClient: '0.1.4',
+      connector: '0.29.0',
+      sheClient: '0.1.5',
       sheProtocol: '0.1.3',
       gatewayProtocol: 'gateway.v1',
-      shePackagesRelease: 'v0.1.4-packages.1',
+      shePackagesRelease: 'v0.1.5-packages.1',
       status: 'current',
     })
   })

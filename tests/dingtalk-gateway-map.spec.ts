@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { AttachmentRef } from '@she/protocol'
 import {
   commandInvocationFromDingTalk,
   contextFromDingTalkMessage,
@@ -68,6 +69,20 @@ describe('DingTalk -> SHE gateway mapping', () => {
       conversation: { id: 'dingtalk:cid-group-1', kind: 'group' },
       idempotencyKey: 'dingtalk:message:msg-1',
     })
+  })
+
+  it('passes server-issued attachments through without claiming platform media support', () => {
+    const attachments: readonly AttachmentRef[] = [{
+      id: 'att-1',
+      fileName: 'project.zip',
+      mediaType: 'application/zip',
+      bytes: 42,
+      source: 'upload',
+    }]
+    expect(messageEventFromDingTalk({ ...base, requestId: 'req-att', text: 'file', attachments }))
+      .toMatchObject({ attachments })
+    expect(commandInvocationFromDingTalk({ ...base, requestId: 'req-cmd-att', rawCommand: '/submit', attachments }))
+      .toMatchObject({ attachments })
   })
 
   it('maps direct chats to dm and builds context from normalized inbound messages', () => {

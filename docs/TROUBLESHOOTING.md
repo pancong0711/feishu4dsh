@@ -329,6 +329,31 @@ registered variables: provider, model
 条目选项所用的作用域发布属性，只会带来 `disabled expression failed` +
 `warning: 1 entry did not activate` 的噪声。若确实不接受这条告警，只在 profile 层对本包条目做
 同 id 覆盖，不要修改部署副本里的 bundle patch（升级会被覆盖）。详见 `docs/COMPATIBILITY.md` §7.1。
+## SHE 入站附件：文件没有进入沙箱 / 报“connector 没有上传附件内容”
+
+**现象**：飞书里给机器人发送 zip / 图片等文件后，SHE 回复
+“检测到平台附件占位符，但 connector 没有上传附件内容”，或 Agent 说沙箱里找不到文件。
+
+**先看 connector 的明确错误**：修复后的 `feishu4dsh-gateway` 不会把只有占位符的消息交给 SHE；
+下载、限额、上传或 client 能力不足都会直接在原会话回一条错误。
+
+| 现象/错误 | 判定 | 处理 |
+|---|---|---|
+| `当前 @she/client 不支持入站附件上传` | 运行环境里的 `@she/client` 过旧（缺 `uploadAttachment`） | 升级到包含 `/v1/attachments` 上传的 `@she/client` 与 connector 版本；`--version` / `--check-config` 核对 |
+| `文件大小 ... 超过单文件上限 ...` | 超过 `FEISHU4DSH_MAX_INBOUND_ATTACHMENT_BYTES` | 调大 connector 的单文件上限，并同步调大 SHE `SHE_ATTACHMENT_MAX_BYTES`；两侧默认均为 10 MiB |
+| `附件总大小 ... 超过上限 ...` | 单条消息总量超过 `FEISHU4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES` | 减少同条消息附件数量/大小，或同步调整两侧上限 |
+| `附件数量超过上限` | 单条消息资源数超过 `FEISHU4DSH_MAX_INBOUND_ATTACHMENTS` | 拆分成多条消息发送 |
+| `下载附件失败（...）` | 飞书消息域资源接口失败：`im:resource` 权限、资源被撤回、消息 ID 缺失等 | 确认应用已开通 `im:resource` 与消息读取权限并已发布；让用户重发文件；查看 connector 日志中的具体 API 错误 |
+| `上传附件失败（invalid_request: ...）` | SHE 拒绝上传（超限、文件名/类型非法、token/权限等） | 保留错误里的 code/message；核对两侧大小上限、SHE token 权限与 connectorId 绑定 |
+| 无报错但 Agent 找不到文件 | connector 上传成功，问题在 SHE 沙箱物化或 Agent 未读 prompt 路径 | 看 Agent prompt 的 `[SHE task attachments]` 路径应为沙箱只读 `/inbox/attachments/<taskId>/<hash-fileName>`（host workspace 为 `.she/attachments/<taskId>/<fileName>`）；用 `/mailbox show <message-id>` 确认附件引用；再查 SHE 任务日志的 attachment materializer / broker `inbox-files` |
+| 沙箱内文件 SHA-256 与上传文件不一致 | 平台侧下载/转码异常或物化链路问题 | 对照 connector 上传日志（不打印字节）、SHE `$SHE_HOME/state/attachments/` 的 sha256 与沙箱内 `sha256sum` 结果，逐段定位 |
+
+补充：
+
+- 文件字节只在 connector 内存中短暂停留，不写入 connector 磁盘、不进入日志或状态接口；
+- 钉钉入站附件已接入同一共享管线（见下方「钉钉入站附件排障」），失败同样明确回告原会话；
+- 测试/排障可用 `--check-config` 查看脱敏后的 `inboundAttachments` 数值（不输出凭据）。
+
 ## SHE connector 状态矩阵（feishu4dsh standalone）
 
 | 现象 | 判定 | 处理 |
@@ -341,6 +366,7 @@ registered variables: provider, model
 | `status endpoint not enabled` | 未设置 `FEISHU4DSH_HEALTH_PORT` | 这不是 connector 不健康；按需配置状态端口 |
 | env 文件权限错误 | `config_file_insecure` | `chmod 600 <env-file>`，再 `--check-config` |
 | 需要无浏览器诊断 | SSH/systemd 场景 | `--check-config` / `--doctor-json` / `--status-json` |
+| 发文件后报“connector 没有上传附件内容”或沙箱无文件 | 旧 connector / 限额 / 下载上传失败 | 见上节「SHE 入站附件」；升级后 connector 会回明确错误而不是只发占位符 |
 
 companion 托管时只传 env 文件路径；connector 前台运行，关闭 PWA 不影响连接。
 
@@ -352,13 +378,31 @@ companion 托管时只传 env 文件路径；connector 前台运行，关闭 PWA
 | `DINGTALK_CLIENT_ID and DINGTALK_CLIENT_SECRET are required` | env 文件或进程环境缺凭据 | `dingtalk4dsh-gateway --check-config --env-file <path>`；确认文件为 0600 |
 | 群聊消息无响应 | 默认要求 @ 机器人 | 在群里 @ 机器人，或显式设置 `DINGTALK_REQUIRE_MENTION=false`；不要绕过平台 ACL |
 | `DingTalk reply webhook is unavailable for this target` | 收到消息后未保存 sessionWebhook，或回复目标已过期 | 重新在会话中发消息触发新回调；首期不做 OpenAPI 主动推送 |
-| `DingTalk text connector does not support card updates` | DSH 使用了卡片/流式卡片路径 | 将 DSH `output` 保持 `stream`；钉钉首期只承诺文本/Markdown |
+| `DingTalk text connector does not support card updates` | DSH 使用了卡片/流式卡片路径 | 将 DSH `output` 保持 `stream`；钉钉不提供可更新卡片，但文本/Markdown 与入站媒体均可用 |
 | 状态中 `ok=false` 且 `she.lastError.code=she_capability_missing` | SHE 缺少 connector 必需能力 | 升级 SHE 或 connector；不要只看 HTTP 200 |
 | 多钉钉机器人路由串线 | 多个实例用了相同 `DINGTALK_CONNECTOR_ID` | 每个机器人实例配置唯一 `DINGTALK_CONNECTOR_ID`，且一实例一进程 |
 | env 文件权限不安全 | `config_file_insecure` | `chmod 600 <env-file>` 后重试 |
 
-钉钉 `sessionWebhook` 是临时回复通道，不进入 SHE 数据库/日志/prompt；首期能力只有
-`text.inbound`、`text.outbound`、`markdown.outbound`。
+钉钉 `sessionWebhook` 是临时回复通道，不进入 SHE 数据库/日志/prompt。当前能力：
+`text.inbound`、`text.outbound`、`markdown.outbound`；transport 支持入站下载时声明
+`file.inbound`、`image.inbound`；artifactReader + sendFile 可用时声明 `file.outbound`。
+
+## 钉钉入站附件排障
+
+| 现象/错误 | 判定 | 处理 |
+|---|---|---|
+| 收不到用户发的文件/图片，或用户只收到占位符 | connector 版本过旧 / 未收到媒体回调 | 升级到含钉钉入站附件的版本；确认钉钉应用已订阅机器人消息回调且机器人具备消息文件读取/下载权限 |
+| `当前 @she/client 不支持入站附件上传` | connector 内真实 `@she/client` 低于 0.1.5 | 升级 connector 到 0.29.0+，确认安装包内 `@she/client` 为 0.1.5；`--version` 与启动日志核对 |
+| `dingtalk_inbound_robot_code_missing` | 入站回调未携带 `robotCode`，且未配置 `DINGTALK_ROBOT_CODE` | 在 env 文件配置 `DINGTALK_ROBOT_CODE` 并重启 |
+| `dingtalk_inbound_download_host_not_allowed` | 钉钉返回的签名下载 URL host 不在白名单 | 确认是钉钉官方域名（默认 `dingtalk.com,aliyuncs.com,alicdn.com`）；如企业使用其它官方域，仅将其加入 `DINGTALK_ALLOWED_DOWNLOAD_HOSTS`，不要放开任意 host 或关闭 HTTPS |
+| `dingtalk_inbound_file_too_large` / 超单文件/总量/数量上限 | 超过 `DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_*` | 调整 connector 上限并同步 SHE `SHE_ATTACHMENT_MAX_BYTES`；默认两侧均为 10 MiB |
+| `dingtalk_inbound_download_failed` | `downloadCode` 过期（消息过旧/重启后恢复 spool）、缺少机器人文件下载权限、网络问题 | 让用户重新发送文件；检查应用权限、网络与 connector 日志中的上游 code/message |
+| 上传失败（`invalid_request`/超时/401/403/413/500） | 同飞书：SHE 限额、token、connectorId 绑定或网络 | 保留错误中的 code/message；核对 SHE token 权限与两侧限额 |
+| 下载/上传成功但 DSH Agent 找不到文件 | DSH 路径的 inbox 落盘或 `maxReceiveFileBytes` 限制 | 查 bridge 日志与工作区 `.feishu4dsh/inbox/`；确认 `receiveFiles` 与 `maxReceiveFileBytes` |
+| 错误提示没发到钉钉会话 | 回复用 `sessionWebhook` 已过期，或会话不可回复 | 查看 connector 日志的 `inbound attachment error could not be sent` / `dingtalk_session_webhook_expired`；让用户重新发消息 |
+
+补充：钉钉签名下载 URL 与 access token 只存在于 connector 内存，不写入日志、状态、SHE 或
+agent prompt；入站资源描述（`downloadCode`）仅写入 0600 spool 以支持重启恢复。
 
 ## SHE 任务进度折叠排障
 

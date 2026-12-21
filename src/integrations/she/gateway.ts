@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   ActorRef,
+  AttachmentRef,
   ConversationRef,
   GatewayCommandInvocation,
   GatewayInteractionResponse,
@@ -48,6 +49,8 @@ export interface FeishuSheContext {
 
 export interface FeishuSheCommandInput extends FeishuSheContext {
   readonly rawCommand: string
+  /** Server-issued inbound attachments to submit with the command. */
+  readonly attachments?: readonly AttachmentRef[]
   /** Injection seam for tests; production defaults to randomUUID(). */
   readonly requestId?: string
   readonly idempotencyKey?: string
@@ -55,6 +58,8 @@ export interface FeishuSheCommandInput extends FeishuSheContext {
 
 export interface FeishuSheMessageInput extends FeishuSheContext {
   readonly text: string
+  /** Server-issued inbound attachments to submit with the message. */
+  readonly attachments?: readonly AttachmentRef[]
   /** Injection seam for tests; production defaults to randomUUID(). */
   readonly requestId?: string
   readonly idempotencyKey?: string
@@ -75,6 +80,13 @@ function feishuExtensions(input: FeishuSheContext): Readonly<Record<string, unkn
       ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
     },
   }
+}
+
+/** Include an attachments array only when the caller supplied one. */
+function attachmentsOf(input: {
+  readonly attachments?: readonly AttachmentRef[]
+}): { readonly attachments?: readonly AttachmentRef[] } {
+  return input.attachments === undefined ? {} : { attachments: input.attachments }
 }
 
 /** Identity contributed by one connector instance, when configured. */
@@ -176,6 +188,7 @@ export function commandInvocationFromFeishu(input: FeishuSheCommandInput): Gatew
     ...(input.workspaceKey === undefined ? {} : { workspaceKey: input.workspaceKey }),
     ...(replyContextFromFeishu(input) === undefined ? {} : { replyTo: replyContextFromFeishu(input) }),
     rawCommand: input.rawCommand,
+    ...attachmentsOf(input),
     extensions: feishuExtensions(input),
   }
   return withConnectorMeta(event, input, 'command', input.messageId ?? newConnectorEventId())
@@ -199,6 +212,7 @@ export function messageEventFromFeishu(input: FeishuSheMessageInput): GatewayMes
     ...(input.workspaceKey === undefined ? {} : { workspaceKey: input.workspaceKey }),
     ...(replyContextFromFeishu(input) === undefined ? {} : { replyTo: replyContextFromFeishu(input) }),
     text: input.text,
+    ...attachmentsOf(input),
     extensions: feishuExtensions(input),
   }
   return withConnectorMeta(event, input, 'message', input.messageId ?? newConnectorEventId())

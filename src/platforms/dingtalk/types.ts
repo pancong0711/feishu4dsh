@@ -9,7 +9,28 @@
 
 export type DingTalkConversationType = 'single' | 'group'
 
-/** One inbound DingTalk robot text message after transport normalization. */
+/** Inbound media descriptor normalized from a DingTalk robot callback. */
+export type DingTalkInboundResourceType = 'image' | 'file' | 'audio' | 'video' | 'sticker'
+
+/** One media resource carried by an inbound DingTalk message. */
+export interface DingTalkInboundResource {
+  readonly type: DingTalkInboundResourceType
+  /** Opaque DingTalk `downloadCode` used by the robot messageFiles/download API. */
+  readonly fileKey: string
+  readonly fileName?: string
+  readonly durationMs?: number
+}
+
+/** Options for downloading one inbound DingTalk resource. */
+export interface DingTalkResourceDownloadOptions {
+  /** Robot code from the inbound message payload; falls back to transport config. */
+  readonly robotCode?: string
+  /** Hard byte cap enforced while reading the download stream. */
+  readonly maxBytes?: number
+  readonly signal?: AbortSignal
+}
+
+/** One inbound DingTalk robot message after transport normalization. */
 export interface DingTalkInboundMessage {
   readonly messageId: string
   readonly conversationId: string
@@ -17,6 +38,8 @@ export interface DingTalkInboundMessage {
   readonly senderId: string
   readonly senderName?: string
   readonly text: string
+  /** Media resources carried by the callback, in original order. */
+  readonly resources?: readonly DingTalkInboundResource[]
   readonly mentionedBot: boolean
   readonly robotCode?: string
   readonly createAt?: number
@@ -73,4 +96,9 @@ export interface DingTalkTransport extends DingTalkRenderPort {
   registerInbound?(message: DingTalkInboundMessage): void
   stop(): Promise<void>
   status(): DingTalkTransportStatus
+  /** Download one inbound media resource by its opaque downloadCode. */
+  downloadResource?(
+    fileKey: string,
+    options?: DingTalkResourceDownloadOptions,
+  ): Promise<Buffer>
 }

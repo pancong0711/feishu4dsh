@@ -1,16 +1,18 @@
 /**
  * DingTalk implementation of the platform-neutral SHE channel adapter.
  *
- * The adapter maps normalized DingTalk messages to gateway.v1 and renders the
- * text subset of RenderIntent. Interactive cards, forms, approvals and files
- * are explicitly reported as unsupported until a native DingTalk renderer is
- * added; they are never silently dropped.
+ * The adapter maps normalized DingTalk messages (including inbound media
+ * resources uploaded to SHE) to gateway.v1 and renders the supported subset of
+ * RenderIntent. Interactive cards, forms, approvals and unsupported outbound
+ * media are explicitly reported as unsupported; they are never silently
+ * dropped.
  * @module feishu4dsh/platforms/dingtalk/adapter
  */
 
 import {
   makeCapabilitySet,
   type ArtifactRef,
+  type AttachmentRef,
   type RenderIntent,
   type RenderTarget,
 } from '@she/protocol'
@@ -43,6 +45,8 @@ export interface DingTalkChannelAdapterOptions {
   readonly instanceLabel?: string
   readonly port: DingTalkRenderPort
   readonly artifactReader?: DingTalkArtifactReader
+  /** True when the transport can download inbound robot media (file.inbound). */
+  readonly supportsInboundMedia?: boolean
   readonly onTaskEvent?: SheGatewayAdapter['onTaskEvent']
   readonly now?: () => number
 }
@@ -94,9 +98,13 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
 
   constructor(private readonly options: DingTalkChannelAdapterOptions) {
     this.now = options.now ?? Date.now
-    this.capabilities = options.artifactReader !== undefined && options.port.sendFile !== undefined
-      ? [...DINGTALK_BASE_CAPABILITIES, 'file.outbound']
-      : DINGTALK_BASE_CAPABILITIES
+    this.capabilities = [
+      ...DINGTALK_BASE_CAPABILITIES,
+      ...(options.supportsInboundMedia === true ? ['file.inbound' as const, 'image.inbound' as const] : []),
+      ...(options.artifactReader !== undefined && options.port.sendFile !== undefined
+        ? ['file.outbound' as const]
+        : []),
+    ]
     this.descriptor = {
       adapterId: 'dingtalk4dsh',
       displayName: 'DingTalk',
@@ -113,8 +121,11 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
     this.sink = sink
   }
 
-  /** Map and dispatch one normalized DingTalk message. */
-  async dispatchInbound(message: DingTalkInboundMessage): Promise<boolean> {
+  /** Map and dispatch one normalized DingTalk message with optional upload refs. */
+  async dispatchInbound(
+    message: DingTalkInboundMessage,
+    attachments?: readonly AttachmentRef[],
+  ): Promise<boolean> {
     const sink = this.sink
     if (sink === undefined) throw new Error('DingTalk channel adapter is not started')
     const context = contextFromDingTalkMessage(message, {
@@ -127,11 +138,13 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
       return await sink.onInbound(commandInvocationFromDingTalk({
         ...context,
         rawCommand: message.text.trim(),
+        ...(attachments === undefined ? {} : { attachments }),
       })) !== false
     }
     return await sink.onInbound(messageEventFromDingTalk({
       ...context,
       text: message.text,
+      ...(attachments === undefined ? {} : { attachments }),
     })) !== false
   }
 

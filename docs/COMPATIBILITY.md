@@ -1,6 +1,6 @@
 # feishu4dsh / SHE 兼容矩阵
 
-> 更新：2026-12-15 ｜ 当前连接器版本：`0.28.0`
+> 更新：2026-12-21 ｜ 当前连接器版本：`0.29.0`
 > 机器可读声明：[`compatibility.json`](../compatibility.json)
 
 ## 1. 发布与依赖固定
@@ -13,8 +13,8 @@ companion 版本号绑定。连接器只通过公开的 `@she/protocol`、`@she/
 
 | package | version | source pin | SHA-256 |
 |---|---|---|---|
-| `@she/protocol` | `0.1.3` | SHE `v0.1.4-packages.1` GitHub Release tarball | `e5ab433c6e0212db07bfdba6fc4552e5cf1809625b54ab5f32e256e004509d0b` |
-| `@she/client` | `0.1.4` | SHE `v0.1.4-packages.1` GitHub Release tarball | `79c1894ed2fe4fe139c796e768b73ee7c54241c36b24e7258cfbfeb9bbdf4dbf` |
+| `@she/protocol` | `0.1.3` | SHE `v0.1.5-packages.1` GitHub Release tarball | `34a4130c71b01708085907a53db5e548c2305933310aaf27c28723b1ea57418e` |
+| `@she/client` | `0.1.5` | SHE `v0.1.5-packages.1` GitHub Release tarball | `97cb01b2d0b1311f7d585b0ab60296ebca65978b020f747b0397af2f3e94298b` |
 
 `package.json` 与 `pnpm-lock.yaml` 均固定到上述不可变 tarball；发布快照同时提供
 `compatibility.json` 与 `SHA256SUMS-feishu4dsh-<version>.txt`。
@@ -27,7 +27,9 @@ companion 版本号绑定。连接器只通过公开的 `@she/protocol`、`@she/
 
 | feishu4dsh | `@she/client` | `@she/protocol` | gateway protocol | SHE packages release | 状态 / 能力 |
 |---|---|---|---|---|---|
-| `0.28.0` | `0.1.4` | `0.1.3` | `gateway.v1` | `v0.1.4-packages.1` | 当前；dsh `0.2.1-rc.2` 与 `0.3.0-rc.2` 双代适配（§7） |
+| `0.29.0` | `0.1.5` | `0.1.3` | `gateway.v1` | `v0.1.5-packages.1` | 当前；飞书 + 钉钉入站附件上传（`/v1/attachments`）；dsh 双代适配 |
+| `0.28.1` | `0.1.4` | `0.1.3` | `gateway.v1` | `v0.1.4-packages.1` | 已取代；无真实 `@she/client.uploadAttachment`，入站附件在运行时明确报不支持 |
+| `0.28.0` | `0.1.4` | `0.1.3` | `gateway.v1` | `v0.1.4-packages.1` | 已取代；dsh `0.2.1-rc.2` 与 `0.3.0-rc.2` 双代适配（§7） |
 | `0.27.3` | `0.1.4` | `0.1.3` | `gateway.v1` | `v0.1.4-packages.1` | 已取代；包含 `lib/` 的发布包，checksum 仅使用 basename |
 | `0.27.2` | `0.1.4` | `0.1.3` | `gateway.v1` | `v0.1.4-packages.1` | 已撤回；tarball 缺 `lib/` 且 checksum 含临时绝对路径 |
 | `0.27.0` | `0.1.3` | `0.1.2` | `gateway.v1` | `v0.1.3-packages.1` | 已取代；审批阶段 A/B，本地类型镜像 |
@@ -35,10 +37,14 @@ companion 版本号绑定。连接器只通过公开的 `@she/protocol`、`@she/
 
 ## 3. SHE control-plane 契约
 
-`0.28.0` 沿用已验证于 SHE `integration/approval-task-phase1 @ ca78b76` 的
-SHE packages `v0.1.4-packages.1`。连接器依赖：
+`0.29.0` 使用 SHE packages `v0.1.5-packages.1`（`@she/client 0.1.5` 首次提供真实
+`uploadAttachment`；`@she/protocol 0.1.3` 同步到该发布集）。连接器依赖：
 
 - `gateway.v1` handshake / health / snapshot / NDJSON events；
+- 入站附件上传：
+  - `POST /v1/attachments?fileName=<name>&mediaType=<type>`，body 为原始字节；
+  - 返回服务端签发的 `AttachmentRef`，连接器放入 `GatewayMessageEvent.attachments` /
+    `GatewayCommandInvocation.attachments`；
 - 顶层 `type: "approval"` 事件：
   - `approval.requested`
   - `approval.evaluated`
@@ -60,6 +66,8 @@ SHE packages `v0.1.4-packages.1`。连接器依赖：
 
 - 升级连接器时必须同时升级到表中固定的 `@she/client` / `@she/protocol` tarball；
 - SHE 不应在运行时自动解析 mutable npm tag，只安装经校验的 connector release 资产；
+- `0.29.0` 起入站附件依赖 `@she/client 0.1.5+` 与 SHE `/v1/attachments`；回滚到 `0.28.x`
+  时文件消息会返回明确的“当前 @she/client 不支持入站附件上传”，不会静默发占位符；
 - `0.28.0`（含 `0.27.x`）的审批卡片映射存储在 `FEISHU4DSH_TASK_STATE_DIR/approvals/`，回滚到
   `0.26.x` 会保留该目录但审批能力不生效，不影响普通消息与 DingTalk 历史状态；
 - 回滚前先停止 connector，避免旧版本读取新版审批事件游标后继续写入。
@@ -167,3 +175,20 @@ feishu4dsh-tool-subagent-list-agents (…): disabled expression failed: cannot g
 | 会话内模型切换 | `system-prompt/assemble` + `agent/request` 瀑布 | `agent.model.select()`（覆盖瀑布会被宿主拒绝） |
 | 实时正文/思考增量 | `agent/assistant-stream`（旧日志另有 `assistant/chunk`） | `agent/assistant-stream` |
 | 子代理模型选择配置键 | `modelSelectionSettings` | `modelSelection` / `modelDiscovery` |
+
+
+## 8. 0.29.0 入站附件发布收口与钉钉接入（2026-12-21）
+
+- **F4D-REL-01**：`@she/client` 切换到 `0.1.5`、`@she/protocol` 重新固定到同一
+  `v0.1.5-packages.1` 发布集，`package.json` / `pnpm-lock.yaml` / `compatibility.json` 三处一致；
+- **F4D-REL-02**：connector 版本提升到 `0.29.0`，release tag `connector-v0.29.0`；
+  实际发布资产由 `scripts/pack-connector-release.sh` 生成；
+- **F4D-REL-03**：`tests/she-client.spec.ts` 增加真实包门禁——导入依赖中的真实
+  `SheClient`，确认 `uploadAttachment` 存在，并通过 fake SHE UDS 完成
+  zip 上传 → `AttachmentRef` → `/v1/messages` 占位符文本 + 附件透传；
+- **F4D-REL-04**：README / CONFIG / TROUBLESHOOTING 已移除“飞书入站附件未实现”的旧限制；
+- **钉钉入站**：在同一共享管线（`src/attachments.ts` + `src/integrations/she/inbound-attachments.ts`）
+  上接通 `DingTalkStreamTransport` → `DingTalkFileApi.downloadMessageFile()` → SHE 上传；
+  `file.inbound` / `image.inbound` 仅在 transport 支持下载时声明。
+- 验证：`tsc -b` ✓；`vitest run` **61 files / 632 tests** ✓；真实 `@she/client 0.1.5`
+  `uploadAttachment` 门禁通过。真实钉钉租户权限/回调格式仍待真机联调。

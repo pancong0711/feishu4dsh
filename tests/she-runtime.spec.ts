@@ -533,3 +533,58 @@ describe('SHE integration runtime', () => {
     expect(runtime.state).toBe('unavailable')
   })
 })
+
+describe('SHE runtime inbound attachment upload', () => {
+  it('delegates uploadAttachment to the active client', async () => {
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port: renderPort() }),
+      createClient: async () => fakeClient({
+        uploadAttachment: async input => ({
+          id: 'att-1',
+          fileName: input.fileName,
+          ...(input.mediaType === undefined ? {} : { mediaType: input.mediaType }),
+          bytes: input.bytes.byteLength,
+          source: 'upload',
+        }),
+      }),
+    })
+    await expect(runtime.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    expect(runtime.supportsAttachmentUpload).toBe(true)
+    const ref = await runtime.uploadAttachment({
+      fileName: 'project.zip',
+      mediaType: 'application/zip',
+      bytes: Buffer.from('zip-bytes'),
+    })
+    expect(ref).toMatchObject({
+      id: 'att-1',
+      fileName: 'project.zip',
+      mediaType: 'application/zip',
+      bytes: 9,
+      source: 'upload',
+    })
+    await runtime.stop()
+  })
+
+  it('fails loudly when the client does not expose uploadAttachment', async () => {
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port: renderPort() }),
+      createClient: async () => fakeClient(),
+    })
+    await expect(runtime.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    expect(runtime.supportsAttachmentUpload).toBe(false)
+    await expect(runtime.uploadAttachment({
+      fileName: 'project.zip',
+      bytes: Buffer.from('zip-bytes'),
+    })).rejects.toMatchObject({
+      code: 'attachment_upload_unsupported',
+      phase: 'upload',
+    })
+    await expect(runtime.uploadAttachment({
+      fileName: 'project.zip',
+      bytes: Buffer.from('zip-bytes'),
+    })).rejects.toThrow('当前 @she/client 不支持入站附件上传')
+    await runtime.stop()
+  })
+})

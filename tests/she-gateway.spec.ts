@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { GATEWAY_V1_COMMAND_RESULT } from '@she/protocol'
+import { GATEWAY_V1_COMMAND_RESULT, type AttachmentRef } from '@she/protocol'
 import {
   commandInvocationFromFeishu,
   conversationFromFeishu,
@@ -75,6 +75,28 @@ describe('Feishu -> SHE gateway mapping', () => {
       replyTo: { messageId: 'om_message', threadId: 'omt_thread' },
       text: 'hello SHE',
     })
+  })
+
+  it('passes server-issued attachments through messages and commands unchanged', () => {
+    const attachments: readonly AttachmentRef[] = [{
+      id: 'att-1',
+      fileName: 'project.zip',
+      mediaType: 'application/zip',
+      bytes: 123,
+      source: 'upload',
+    }]
+    expect(messageEventFromFeishu({
+      ...base,
+      requestId: 'req-attach',
+      text: '<file key="f1" name="project.zip"/>',
+      attachments,
+    })).toMatchObject({ attachments })
+    expect(commandInvocationFromFeishu({
+      ...base,
+      requestId: 'req-command-attach',
+      rawCommand: '/submit project.zip',
+      attachments,
+    })).toMatchObject({ attachments })
   })
 
   it('forwards only /she commands and leaves subcommands opaque', async () => {

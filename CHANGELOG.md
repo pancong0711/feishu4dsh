@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.29.0 (2026-12-21)
+
+**入站附件发布收口 + 钉钉入站文件/图片接入**
+
+- **SHE 发布收口（F4D-REL-01..04）**：
+  - `@she/client` 升级到 `0.1.5`、`@she/protocol` 重新固定到同一发布集的 `0.1.3` tarball（`v0.1.5-packages.1`，记录 SHA-256 与 lockfile integrity）；
+  - 新增真实包门禁：直接导入依赖中的真实 `SheClient`，确认 `uploadAttachment` 存在，并通过 fake SHE UDS 完成 zip 上传 → `AttachmentRef` → `/v1/messages` 占位符文本 + 附件透传；
+  - `package.json` / `compatibility.json` / 发布文档同步到 connector `0.29.0`，`/v1/attachments` 进入 required APIs；
+  - 共享文件名归一化同时替换 `<>:"|?*` 为 `_`，与 SHE/broker 物化口径一致。
+- **钉钉入站附件（复用共享管线）**：
+  - `normalizeDingTalkRobotMessage()` 支持 `file` / `picture` / `audio` / `video` / `richText` 回调，归一化出 `<file key=.../>`、`![image](...)` 等占位文本与 `resources`；
+  - `DingTalkFileApi.downloadMessageFile()` 通过 `POST /v1.0/robot/messageFiles/download` 获取签名下载 URL，强制 HTTPS + 下载域名白名单 + `robotCode`，流式读取并按 `maxBytes` 截断；签名 URL 不进入日志/错误文案；
+  - 入站 spool 持久化 `resources`；SHE gateway 用共享限额/文件名/mediaType/下载→上传管线调用 `SheIntegrationRuntime.uploadAttachment()`，失败向原会话明确报错且不提交占位符消息；
+  - DSH `DingTalkDshPort` 透传 `resources` 并实现 `downloadResource()`（按 messageId 关联 `robotCode`、受 `maxReceiveFileBytes` 限制）；
+  - DingTalk adapter 在 transport 支持下载时声明 `file.inbound` + `image.inbound`；仍不声明卡片/审批/图片出站等未实现能力；
+  - 新增配置：`DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_BYTES`（10 MiB）、`DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES`（20 MiB）、`DINGTALK4DSH_MAX_INBOUND_ATTACHMENTS`（10）、`DINGTALK_ALLOWED_DOWNLOAD_HOSTS`（默认 `dingtalk.com,aliyuncs.com,alicdn.com`）。
+- **已知限制**：多附件上传中途失败时，SHE 尚无 `/v1/attachments` 删除 API，前序已上传字节可能成为无引用孤儿（不会提交半截消息，待 SHE TTL/清理任务处理）；DingTalk 入站媒体需真实租户开启机器人文件下载权限并联调。
+- 验证：`tsc -b` ✓；Vitest **61 files / 632 tests** ✓。
+
 ## 0.28.1 (2026-12-15)
 
 **dsh 0.3 真机复核修复：补丁层代际 `!!js` 门禁失效（R81）**

@@ -380,4 +380,129 @@ describe('DingTalk Stream transport', () => {
     expect(contents.every(content => content.length <= 5)).toBe(true)
     await transport.stop()
   })
+
+
+  it('normalizes file, picture, audio, video and rich-text callbacks with resources', () => {
+    const base = {
+      msgId: 'msg-media',
+      conversationId: 'cid-1',
+      conversationType: '1',
+      senderStaffId: 'staff-1',
+      robotCode: 'robot-1',
+      isInAtList: false,
+    }
+    expect(normalizeDingTalkRobotMessage({
+      ...base,
+      msgtype: 'file',
+      content: { downloadCode: 'dc-file', fileName: 'project.zip' },
+    })).toMatchObject({
+      messageId: 'msg-media',
+      text: '<file key="dc-file" name="project.zip"/>',
+      resources: [{ type: 'file', fileKey: 'dc-file', fileName: 'project.zip' }],
+    })
+    expect(normalizeDingTalkRobotMessage({
+      ...base,
+      msgtype: 'file',
+      content: JSON.stringify({ downloadCode: 'dc-json', fileName: 'report.pdf' }),
+    })).toMatchObject({
+      resources: [{ type: 'file', fileKey: 'dc-json', fileName: 'report.pdf' }],
+    })
+    expect(normalizeDingTalkRobotMessage({
+      ...base,
+      msgtype: 'picture',
+      content: { downloadCode: 'dc-pic' },
+    })).toMatchObject({
+      text: '![image](dc-pic)',
+      resources: [{ type: 'image', fileKey: 'dc-pic' }],
+    })
+    expect(normalizeDingTalkRobotMessage({
+      ...base,
+      msgtype: 'audio',
+      content: { downloadCode: 'dc-audio', duration: 3_000 },
+    })).toMatchObject({
+      text: '<audio key="dc-audio" duration="3000ms"/>',
+      resources: [{ type: 'audio', fileKey: 'dc-audio', durationMs: 3_000 }],
+    })
+    expect(normalizeDingTalkRobotMessage({
+      ...base,
+      msgtype: 'video',
+      content: { downloadCode: 'dc-video', fileName: 'clip.mp4' },
+    })).toMatchObject({
+      resources: [{ type: 'video', fileKey: 'dc-video', fileName: 'clip.mp4' }],
+    })
+    expect(normalizeDingTalkRobotMessage({
+      ...base,
+      msgtype: 'richText',
+      content: {
+        richText: [
+          { text: '请看 ' },
+          { downloadCode: 'dc-rich', type: 'picture' },
+          { text: ' 和附件 ' },
+          { downloadCode: 'dc-doc', fileName: 'notes.zip' },
+        ],
+      },
+    })).toMatchObject({
+      text: '请看 ![image](dc-rich) 和附件 <file key="dc-doc" name="notes.zip"/>',
+      resources: [
+        { type: 'image', fileKey: 'dc-rich' },
+        { type: 'file', fileKey: 'dc-doc', fileName: 'notes.zip' },
+      ],
+    })
+    expect(normalizeDingTalkRobotMessage({ ...base, msgtype: 'markdown', text: { content: 'x' } })).toBeUndefined()
+  })
+
+  it('delegates inbound media download to the file API with robotCode and byte cap', async () => {
+    const downloads: unknown[] = []
+    const transport = new DingTalkStreamTransport({
+      clientId: 'id',
+      clientSecret: 'secret',
+      loadSdk: sdkModule,
+      robotCode: 'robot-config',
+      fileApi: {
+        async sendFile() { return undefined },
+        async downloadMessageFile(input) {
+          downloads.push(input)
+          return Buffer.from('file-bytes')
+        },
+      },
+    })
+    await expect(transport.downloadResource('dc-1', { maxBytes: 55 })).resolves.toEqual(Buffer.from('file-bytes'))
+    expect(downloads).toEqual([{
+      downloadCode: 'dc-1',
+      robotCode: 'robot-config',
+      maxBytes: 55,
+    }])
+    await expect(transport.downloadResource('dc-2', { robotCode: 'robot-inbound' })).resolves.toEqual(Buffer.from('file-bytes'))
+    expect(downloads[1]).toEqual({
+      downloadCode: 'dc-2',
+      robotCode: 'robot-inbound',
+    })
+    await transport.stop()
+  })
+
+  it('fails clearly when inbound media download has no robotCode or file API support', async () => {
+    const withoutRobot = new DingTalkStreamTransport({
+      clientId: 'id',
+      clientSecret: 'secret',
+      loadSdk: sdkModule,
+      fileApi: {
+        async sendFile() { return undefined },
+        async downloadMessageFile() { return Buffer.from('unused') },
+      },
+    })
+    await expect(withoutRobot.downloadResource('dc-1'))
+      .rejects.toMatchObject({ code: 'dingtalk_inbound_robot_code_missing' })
+
+    const withoutDownload = new DingTalkStreamTransport({
+      clientId: 'id',
+      clientSecret: 'secret',
+      loadSdk: sdkModule,
+      robotCode: 'robot-1',
+      fileApi: {
+        async sendFile() { return undefined },
+      },
+    })
+    await expect(withoutDownload.downloadResource('dc-1'))
+      .rejects.toMatchObject({ code: 'dingtalk_inbound_download_unavailable' })
+  })
 })

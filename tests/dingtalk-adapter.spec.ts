@@ -63,6 +63,27 @@ describe('DingTalkChannelAdapter', () => {
     await adapter.stop()
   })
 
+  it('advertises inbound media only when the transport can download it and passes attachments through', async () => {
+    const adapter = new DingTalkChannelAdapter({
+      version: 'test',
+      port: port(),
+      supportsInboundMedia: true,
+    })
+    expect(adapter.descriptor.capabilities.values).toEqual(expect.arrayContaining(['file.inbound', 'image.inbound']))
+    const events: GatewayInboundEvent[] = []
+    await adapter.start({ onInbound: async event => { events.push(event) } })
+    const attachments = [{
+      id: 'att-1',
+      fileName: 'project.zip',
+      mediaType: 'application/zip',
+      bytes: 12,
+      source: 'upload' as const,
+    }]
+    await adapter.dispatchInbound(inbound, attachments)
+    expect(events[0]).toMatchObject({ kind: 'message', attachments })
+    await adapter.stop()
+  })
+
   it('advertises file.outbound and sends file RenderIntents through the render port', async () => {
     const files: Array<{ fileName: string; bytes: Uint8Array; contentType?: string }> = []
     const adapter = new DingTalkChannelAdapter({

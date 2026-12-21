@@ -164,6 +164,7 @@ export async function runDingTalkGateway(
         ...(config.sendRetryBaseMs === undefined ? {} : { sendRetryBaseMs: config.sendRetryBaseMs }),
         ...(config.sendMinIntervalMs === undefined ? {} : { sendMinIntervalMs: config.sendMinIntervalMs }),
         ...(config.allowedWebhookHosts === undefined ? {} : { allowedWebhookHosts: config.allowedWebhookHosts }),
+        ...(config.allowedDownloadHosts === undefined ? {} : { allowedDownloadHosts: config.allowedDownloadHosts }),
       }),
       cursorStore: new FileSheEventCursorStore(config.cursorFile),
       taskFoldStore: new FileTaskFoldStore(config.taskStateDir),

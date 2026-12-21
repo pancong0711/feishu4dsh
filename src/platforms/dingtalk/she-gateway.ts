@@ -8,15 +8,26 @@
  */
 
 import { dirname, join } from 'node:path'
+import type { AttachmentRef } from '@she/protocol'
 import type { SheRuntimeClient, SheRuntimeStartResult } from '../../integrations/she/runtime.js'
+import { createSheArtifactReader } from '../../integrations/she/artifact-reader.js'
+import {
+  collectSheInboundAttachments,
+  formatSheInboundAttachmentError,
+} from '../../integrations/she/inbound-attachments.js'
 import { statusErrorOf, type ConnectorProcessState, type ConnectorStatusError, type ConnectorStatusV1 } from '../connector-status.js'
 import type { DingTalkRenderPort } from './types.js'
 import { SheIntegrationRuntime } from '../../integrations/she/runtime.js'
 import { createSheClient } from '../../integrations/she/client.js'
 import type { SheEventCursorStore } from '../../integrations/she/events.js'
 import { DingTalkChannelAdapter } from './adapter.js'
-import type { DingTalkInboundMessage, DingTalkTransport } from './types.js'
-import type { DingTalkGatewayConfig } from './config.js'
+import type {
+  DingTalkInboundMessage,
+  DingTalkInboundResource,
+  DingTalkSendTarget,
+  DingTalkTransport,
+} from './types.js'
+import { resolveDingTalkInboundAttachmentLimits, type DingTalkGatewayConfig } from './config.js'
 import type { TaskFoldStore } from '../../integrations/she/task-fold.js'
 import { ConversationQueue } from './conversation-queue.js'
 import { DingTalkTransportError } from './errors.js'
@@ -107,14 +118,9 @@ export class DingTalkSheGateway {
       version: options.version,
       connectorId: options.config.connectorId,
       ...(options.config.instanceLabel === undefined ? {} : { instanceLabel: options.config.instanceLabel }),
+      supportsInboundMedia: this.transport.downloadResource !== undefined,
       port: trackedPort,
-      artifactReader: async artifact => {
-        const client = this.activeClient
-        if (client?.downloadArtifact === undefined) {
-          throw new Error('SHE client does not expose artifact download')
-        }
-        return await client.downloadArtifact(artifact.id)
-      },
+      artifactReader: createSheArtifactReader(() => this.activeClient),
     })
     const createClient = options.createClient ?? (config => createSheClient(config))
     this.runtime = new SheIntegrationRuntime({
@@ -308,7 +314,85 @@ export class DingTalkSheGateway {
     ) {
       return true
     }
-    return await this.adapter.dispatchInbound(message)
+    const resources = message.resources ?? []
+    let attachments: readonly AttachmentRef[] | undefined
+    if (resources.length > 0) {
+      try {
+        attachments = await this.collectInboundAttachments(message, resources)
+      } catch (error) {
+        await this.notifyInboundAttachmentFailure(message, error)
+        return true
+      }
+    }
+    return await this.adapter.dispatchInbound(message, attachments)
+  }
+
+  /** Download DingTalk resources and upload their bytes to SHE. */
+  private async collectInboundAttachments(
+    message: DingTalkInboundMessage,
+    resources: readonly DingTalkInboundResource[],
+  ): Promise<readonly AttachmentRef[]> {
+    const limits = resolveDingTalkInboundAttachmentLimits(this.options.config)
+    return await collectSheInboundAttachments({
+      resources: resources.map(resource => ({
+        type: resource.type,
+        fileKey: resource.fileKey,
+        ...(resource.fileName === undefined ? {} : { fileName: resource.fileName }),
+      })),
+      messageId: message.messageId,
+      limits,
+      beforeDownload: () => this.runtime.assertAttachmentUploadSupported(),
+      download: async ({ resource }) => {
+        if (this.transport.downloadResource === undefined) {
+          throw new DingTalkTransportError(
+            'dingtalk_inbound_download_unavailable',
+            'DingTalk transport does not support inbound media download',
+            false,
+          )
+        }
+        return await this.transport.downloadResource(resource.fileKey, {
+          ...(message.robotCode === undefined ? {} : { robotCode: message.robotCode }),
+          maxBytes: limits.maxBytes,
+        })
+      },
+      upload: async input => await this.runtime.uploadAttachment(input),
+    })
+  }
+
+  /** Tell the originating DingTalk conversation why a file could not arrive. */
+  private async notifyInboundAttachmentFailure(
+    message: DingTalkInboundMessage,
+    error: unknown,
+  ): Promise<void> {
+    const text = formatSheInboundAttachmentError(error, 'zh-CN', 'dingtalk')
+    this.options.report(
+      `dingtalk4dsh: inbound attachment failed (${message.messageId}): ${error instanceof Error ? error.message : String(error)}`,
+    )
+    try {
+      await this.transport.sendText(this.sendTargetOf(message), text, false)
+      this.lastOutboundAt = Date.now()
+      this.lastTransportError = null
+    } catch (sendError) {
+      this.lastTransportError = statusErrorOf(
+        sendError,
+        'dingtalk_send_failed',
+        '检查 sessionWebhook 是否过期以及机器人权限',
+      )
+      this.options.report(
+        `dingtalk4dsh: inbound attachment error could not be sent: ${sendError instanceof Error ? sendError.message : String(sendError)}`,
+      )
+    }
+  }
+
+  private sendTargetOf(message: DingTalkInboundMessage): DingTalkSendTarget {
+    return {
+      conversationId: message.conversationId,
+      conversationType: message.conversationType,
+      senderId: message.senderId,
+      ...(message.robotCode === undefined ? {} : { robotCode: message.robotCode }),
+      ...(message.replyTargetId === undefined ? {} : { replyTargetId: message.replyTargetId }),
+      replyToMessageId: message.messageId,
+    }
   }
 
   async stop(): Promise<void> {

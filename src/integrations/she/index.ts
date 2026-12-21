@@ -107,6 +107,23 @@ export type {
   SheApprovalActionResult,
 } from './runtime.js'
 
+export { createSheArtifactReader } from './artifact-reader.js'
+export type {
+  SheArtifactBytes,
+  SheArtifactDownloadClient,
+} from './artifact-reader.js'
+
+export {
+  collectSheInboundAttachments,
+  formatSheInboundAttachmentError,
+} from './inbound-attachments.js'
+export type {
+  CollectSheInboundAttachmentsOptions,
+  SheAttachmentUploader,
+  SheAttachmentUploadInput,
+  SheInboundAttachmentPlatform,
+} from './inbound-attachments.js'
+
 export {
   approvalCanCancel,
   actionableApprovalOptions,

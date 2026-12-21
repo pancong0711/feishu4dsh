@@ -18,6 +18,7 @@ import type {
   GatewaySnapshot,
   GatewayTaskEvent,
   ArtifactListItem,
+  AttachmentRef,
   RenderIntent,
   RenderTarget,
 } from '@she/protocol'
@@ -65,6 +66,8 @@ import {
   type SheEventCursorStore,
 } from './events.js'
 import type { SheIntegrationConfig } from './config.js'
+import { InboundAttachmentError } from '../../attachments.js'
+import type { SheAttachmentUploadInput } from './inbound-attachments.js'
 import {
   MemoryTaskFoldStore,
   type TaskFoldStore,
@@ -90,6 +93,11 @@ export interface SheRuntimeClient extends SheProbeClient {
     readonly contentType?: string
     readonly contentDisposition?: string
   }>
+  /**
+   * Upload one inbound attachment and receive the server-issued AttachmentRef.
+   * Optional until @she/client exposes `/v1/attachments` upload support.
+   */
+  uploadAttachment?(input: SheAttachmentUploadInput): Promise<AttachmentRef>
   close(): Promise<void>
 }
 
@@ -373,6 +381,55 @@ export class SheIntegrationRuntime {
 
   get probe(): SheProbeSuccess | undefined {
     return this.probeValue
+  }
+
+  /** True when the active SHE client can upload inbound attachments. */
+  get supportsAttachmentUpload(): boolean {
+    return typeof this.client?.uploadAttachment === 'function'
+  }
+
+  /**
+   * Fail fast when the active client cannot upload attachments.
+   *
+   * Exposed so gateways can reject before downloading resource bytes. The
+   * same check guards `uploadAttachment()`.
+   */
+  assertAttachmentUploadSupported(): void {
+    if (this.client === undefined) {
+      throw new InboundAttachmentError({
+        code: 'attachment_upload_unavailable',
+        phase: 'upload',
+        detail: 'SHE runtime is not ready',
+      })
+    }
+    if (typeof this.client.uploadAttachment !== 'function') {
+      throw new InboundAttachmentError({
+        code: 'attachment_upload_unsupported',
+        phase: 'upload',
+        detail: '当前 @she/client 不支持入站附件上传（需要 @she/client 0.1.4+ 与 SHE /v1/attachments）',
+      })
+    }
+  }
+
+  /**
+   * Upload one inbound attachment through the active public client.
+   *
+   * Never degrades to placeholder text: an unsupported client or an unready
+   * runtime raises a structured InboundAttachmentError that the gateway can
+   * surface in the originating conversation.
+   */
+  async uploadAttachment(input: SheAttachmentUploadInput): Promise<AttachmentRef> {
+    this.assertAttachmentUploadSupported()
+    const client = this.client
+    if (client?.uploadAttachment === undefined) {
+      // assertAttachmentUploadSupported above guarantees this is unreachable.
+      throw new InboundAttachmentError({
+        code: 'attachment_upload_unsupported',
+        phase: 'upload',
+        detail: '当前 @she/client 不支持入站附件上传',
+      })
+    }
+    return await client.uploadAttachment(input)
   }
 
   get lastSnapshot(): GatewaySnapshot | undefined {

@@ -155,4 +155,122 @@ describe('SHE probe client', () => {
     await client.close()
     await new Promise<void>(resolve => server.close(() => resolve()))
   })
+
+
+  it('uses the real @she/client 0.1.5 uploadAttachment against a fake control plane', async () => {
+    expect(typeof SheClient.prototype.uploadAttachment).toBe('function')
+
+    const dir = await mkdtemp(join(tmpdir(), 'she-client-upload-'))
+    cleanup.push(dir)
+    const socketPath = join(dir, 'control.sock')
+    const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x7a, 0x69, 0x70])
+    let attachmentRequest: {
+      method?: string
+      url?: string
+      headers?: IncomingMessage['headers']
+      body?: Buffer
+    } | undefined
+    let messageRequest: {
+      protocolVersion?: string
+      message?: { text?: string; attachments?: unknown; requestId?: string }
+    } | undefined
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = []
+      request.on('data', chunk => chunks.push(Buffer.from(chunk)))
+      request.on('end', () => {
+        const body = Buffer.concat(chunks)
+        const url = new URL(request.url ?? '/', 'http://she.local')
+        if (request.method === 'POST' && url.pathname === '/v1/attachments') {
+          attachmentRequest = {
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+            body,
+          }
+          json(response, 200, {
+            ok: true,
+            value: {
+              attachment: {
+                id: 'att-real-1',
+                fileName: url.searchParams.get('fileName'),
+                mediaType: url.searchParams.get('mediaType'),
+                bytes: body.byteLength,
+                source: 'upload',
+              },
+            },
+          })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/v1/messages') {
+          messageRequest = JSON.parse(body.toString('utf8')) as typeof messageRequest
+          json(response, 200, {
+            ok: true,
+            value: {
+              accepted: true,
+              requestId: messageRequest?.message?.requestId,
+              taskId: 'task-real',
+              topicId: 'topic-real',
+            },
+          })
+          return
+        }
+        json(response, 404, { ok: false, error: { code: 'not_found', message: 'missing', retryable: false } })
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(socketPath, () => resolve())
+    })
+    try {
+      const client = await createSheClient({
+        enabled: true,
+        socketPath,
+        tokenFile: join(dir, 'missing-token'),
+        timeoutMs: 1_000,
+      })
+      expect(typeof client.uploadAttachment).toBe('function')
+      const ref = await client.uploadAttachment({
+        fileName: 'project.zip',
+        mediaType: 'application/zip',
+        bytes: zipBytes,
+      })
+      expect(ref).toEqual({
+        id: 'att-real-1',
+        fileName: 'project.zip',
+        mediaType: 'application/zip',
+        bytes: zipBytes.byteLength,
+        source: 'upload',
+      })
+      expect(attachmentRequest?.url).toContain('fileName=project.zip')
+      expect(attachmentRequest?.url).toContain('mediaType=application%2Fzip')
+      expect(attachmentRequest?.headers?.['content-type']).toBe('application/octet-stream')
+      expect(attachmentRequest?.body?.equals(zipBytes)).toBe(true)
+
+      const result = await client.message({
+        kind: 'message',
+        requestId: 'req-real-attachment',
+        actor: { id: 'ou_user', kind: 'user' },
+        conversation: { id: 'oc_chat', kind: 'group' },
+        text: '<file key="file_v3_zip" name="project.zip"/>',
+        attachments: [ref],
+      })
+      expect(result).toEqual({
+        accepted: true,
+        requestId: 'req-real-attachment',
+        taskId: 'task-real',
+        topicId: 'topic-real',
+      })
+      expect(messageRequest).toMatchObject({
+        protocolVersion: GATEWAY_PROTOCOL_VERSION,
+        message: {
+          requestId: 'req-real-attachment',
+          text: '<file key="file_v3_zip" name="project.zip"/>',
+          attachments: [ref],
+        },
+      })
+      await client.close()
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
 })

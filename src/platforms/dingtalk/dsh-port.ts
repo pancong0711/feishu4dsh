@@ -1,10 +1,10 @@
 /**
- * DSH-side ChannelPort for the DingTalk text connector.
+ * DSH-side ChannelPort for the DingTalk connector.
  *
- * This adapter is intentionally capability-limited: text/Markdown in and out
- * work; cards, rich media, reactions and approvals are either downgraded to
- * readable text or rejected explicitly. The same DingTalk transport remains
- * reusable by the SHE backend.
+ * Text/Markdown, inbound media download (resources -> downloadResource) and
+ * outbound files are supported; cards, reactions and approvals are either
+ * downgraded to readable text or rejected explicitly. The same DingTalk
+ * transport remains reusable by the SHE backend.
  * @module feishu4dsh/platforms/dingtalk/dsh-port
  */
 
@@ -32,6 +32,8 @@ export interface DingTalkDshPortOptions {
   readonly report?: (line: string) => void
   /** Hard cap for degraded DSH streaming buffers. */
   readonly streamBufferMaxChars?: number
+  /** Hard byte cap for one inbound media download (DSH maxReceiveFileBytes). */
+  readonly maxInboundDownloadBytes?: number
 }
 
 type UnknownHandler = (...args: unknown[]) => unknown
@@ -82,6 +84,7 @@ export class DingTalkDshPort implements ChannelPort {
   private sequence = 0
   private readonly streamBufferMaxChars: number
   private readonly targets = new Map<string, { readonly conversationType: 'single' | 'group'; readonly senderId: string; readonly robotCode?: string; readonly replyTargetId?: string }>()
+  private readonly messageRobotCodes = new Map<string, string>()
 
   constructor(private readonly options: DingTalkDshPortOptions) {
     this.streamBufferMaxChars = Math.max(1, options.streamBufferMaxChars ?? 200_000)
@@ -145,7 +148,7 @@ export class DingTalkDshPort implements ChannelPort {
   }
 
   private normalized(message: DingTalkInboundMessage): NormalizedMessage {
-    const { replyWebhook: _transportOnlyWebhook, ...safeRaw } = message
+    const { replyWebhook: _transportOnlyWebhook, resources: _resources, ...safeRaw } = message
     return {
       messageId: message.messageId,
       chatId: message.conversationId,
@@ -154,7 +157,12 @@ export class DingTalkDshPort implements ChannelPort {
       ...(message.senderName === undefined ? {} : { senderName: message.senderName }),
       content: message.text,
       rawContentType: 'text',
-      resources: [],
+      resources: (message.resources ?? []).map(resource => ({
+        type: resource.type,
+        fileKey: resource.fileKey,
+        ...(resource.fileName === undefined ? {} : { fileName: resource.fileName }),
+        ...(resource.durationMs === undefined ? {} : { durationMs: resource.durationMs }),
+      })),
       mentions: [],
       mentionAll: false,
       mentionedBot: message.mentionedBot,
@@ -173,6 +181,14 @@ export class DingTalkDshPort implements ChannelPort {
         ...(message.robotCode === undefined ? {} : { robotCode: message.robotCode }),
         ...(message.replyTargetId === undefined ? {} : { replyTargetId: message.replyTargetId }),
       })
+      if (message.robotCode !== undefined) {
+        this.messageRobotCodes.set(message.messageId, message.robotCode)
+        while (this.messageRobotCodes.size > 512) {
+          const oldest = this.messageRobotCodes.keys().next()
+          if (oldest.done === true) break
+          this.messageRobotCodes.delete(oldest.value)
+        }
+      }
       while (this.targets.size > 512) {
         const oldest = this.targets.keys().next()
         if (oldest.done === true) break
@@ -186,6 +202,7 @@ export class DingTalkDshPort implements ChannelPort {
   async disconnect(): Promise<void> {
     this.started = false
     this.targets.clear()
+    this.messageRobotCodes.clear()
     await this.options.transport.stop()
   }
 
@@ -265,8 +282,21 @@ export class DingTalkDshPort implements ChannelPort {
     throw new Error('DingTalk text connector does not support message editing')
   }
 
-  async downloadResource(_fileKey: string, _type: ResourceType, _messageId: string): Promise<Buffer> {
-    throw new Error('DingTalk text connector does not support inbound media yet')
+  async downloadResource(fileKey: string, _type: ResourceType, messageId: string): Promise<Buffer> {
+    if (this.options.transport.downloadResource === undefined) {
+      throw new DingTalkTransportError(
+        'dingtalk_inbound_download_unavailable',
+        'DingTalk transport does not support inbound media download',
+        false,
+      )
+    }
+    const robotCode = this.messageRobotCodes.get(messageId)
+    return await this.options.transport.downloadResource(fileKey, {
+      ...(robotCode === undefined ? {} : { robotCode }),
+      ...(this.options.maxInboundDownloadBytes === undefined
+        ? {}
+        : { maxBytes: this.options.maxInboundDownloadBytes }),
+    })
   }
 
   async addReaction(): Promise<string> {

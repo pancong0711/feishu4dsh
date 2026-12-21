@@ -57,3 +57,4 @@ publish/
 .worktrees/
 *.bundle
 
+release-artifacts/
