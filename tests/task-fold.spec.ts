@@ -177,3 +177,129 @@ describe('task progress card', () => {
     expect((await store.load(state.taskId))?.taskId).toBe(state.taskId)
   })
 })
+
+describe('task fold identity and status card (E1/E2)', () => {
+  const identity = {
+    title: '迁移脚本',
+    seq: 7,
+    parentTaskId: 'task-parent-1',
+    rootTaskId: 'task-root-1',
+    sourceAgentId: 'worker-1',
+    sourceAgentRole: 'worker' as const,
+    resultPath: '/shared/worker-1/projects/ws-1/tasks/task-fixture-1/result.md',
+    connectorId: 'feishu-owner',
+    principalId: 'ou_principal_1',
+    conversationKey: 'chat-1:thread-1',
+    topicId: 'topic-1',
+  }
+
+  function identified(base: GatewayTaskEvent, extra: Record<string, unknown>): GatewayTaskEvent {
+    return { ...base, ...extra } as unknown as GatewayTaskEvent
+  }
+
+  it('persists and exposes additive identity fields, merging them only when missing', () => {
+    let state = reduceTaskFold(undefined, identified(fixture(0), identity), target, { now: 10 }).state
+    state = reduceTaskFold(state, identified(fixture(1), { seq: 99, title: '后写标题', eventId: 'progress-2', sequence: 2 }), target, { now: 20 }).state
+    const view = taskFoldView(state)
+    expect(view).toMatchObject({
+      taskId: 'task-fixture-1',
+      title: '迁移脚本',
+      seq: 7,
+      parentTaskId: 'task-parent-1',
+      rootTaskId: 'task-root-1',
+      sourceAgentId: 'worker-1',
+      sourceAgentRole: 'worker',
+      resultPath: identity.resultPath,
+      connectorId: 'feishu-owner',
+      principalId: 'ou_principal_1',
+      conversationKey: 'chat-1:thread-1',
+      topicId: 'topic-1',
+    })
+  })
+
+  it('never lets interaction or approval titles overwrite the task title', () => {
+    const accepted = reduceTaskFold(undefined, identified(fixture(0), { title: '真实任务标题', seq: 3 }), target, { now: 10 }).state
+    const interaction = GATEWAY_V1_FIXTURES.interactionEvent
+    const approval = GATEWAY_V1_FIXTURES.approvalEvent
+    const afterInteraction = reduceTaskFold(accepted, identified(interaction, {
+      eventId: 'interaction-2',
+      sequence: 2,
+      title: '交互标题不应成为任务标题',
+    }), target, { now: 20 }).state
+    const afterApproval = reduceTaskFold(afterInteraction, identified(approval, {
+      eventId: 'approval-3',
+      sequence: 3,
+      title: '审批标题不应成为任务标题',
+    }), target, { now: 30 }).state
+    expect(taskFoldView(afterApproval).title).toBe('真实任务标题')
+    expect(taskFoldView(afterApproval).seq).toBe(3)
+  })
+
+  it('works when topicId is absent and keeps old schema-1 state readable', () => {
+    const noTopic = identified(fixture(0), { topicId: undefined })
+    const state = reduceTaskFold(undefined, noTopic, target, { now: 10 }).state
+    expect(state.topicId).toBeUndefined()
+    expect(taskFoldView(state).topicId).toBeUndefined()
+
+    const legacy = JSON.parse(JSON.stringify(state)) as Record<string, unknown>
+    for (const key of ['title', 'seq', 'parentTaskId', 'rootTaskId', 'sourceAgentId', 'sourceAgentRole', 'resultPath', 'connectorId', 'principalId', 'conversationKey']) {
+      delete legacy[key]
+    }
+    const next = reduceTaskFold(legacy as unknown as typeof state, identified(fixture(1), {
+      eventId: 'legacy-progress',
+      sequence: 2,
+      title: '旧状态补齐标题',
+      seq: 12,
+    }), target, { now: 20 })
+    expect(next.changed).toBe(true)
+    expect(taskFoldView(next.state)).toMatchObject({ title: '旧状态补齐标题', seq: 12, status: 'running' })
+  })
+
+  it('builds the canonical terminal envelope with seq/title fallbacks from taskRef', () => {
+    let state = reduceTaskFold(undefined, identified(fixture(0), {
+      taskRef: '7',
+      title: undefined,
+      seq: undefined,
+      topicId: undefined,
+    }), target, { now: 10 }).state
+    state = reduceTaskFold(state, identified(completedEvent, {
+      eventId: 'completed-fallback',
+      sequence: 2,
+      title: undefined,
+      seq: undefined,
+    }), target, { now: 20 }).state
+    expect(state.terminalEnvelope?.headline).toBe(
+      '任务已完成 · 任务编号 #7 · task task-fixture-1 · 未命名任务',
+    )
+  })
+
+  it('renders status card title/body and fallback with full task identity and result path', () => {
+    let state = reduceTaskFold(undefined, identified(fixture(0), identity), target, { now: 10 }).state
+    state = reduceTaskFold(state, identified(fixture(1), {
+      eventId: 'progress-complete',
+      sequence: 2,
+      stage: 'running',
+      label: '执行中',
+    }), target, { now: 20 }).state
+    state = reduceTaskFold(state, identified(completedEvent, {
+      eventId: 'completed-card',
+      sequence: 3,
+      title: '迁移脚本',
+      seq: 7,
+    }), target, { now: 30 }).state
+    const view = taskFoldView(state)
+    const cardJson = JSON.stringify(taskProgressCard(view, 'collapse'))
+    expect(cardJson).toContain('任务编号 #7 · 迁移脚本 · 已完成')
+    expect(cardJson).toContain('**task：**')
+    expect(cardJson).toContain('task-fixture-1')
+    expect(cardJson).toContain('**Parent：**')
+    expect(cardJson).toContain('**Root：**')
+    expect(cardJson).toContain('**Result path：**')
+    expect(cardJson).toContain(identity.resultPath)
+    const fallback = taskProgressFallbackText(view)
+    expect(fallback).toContain('任务编号 #7')
+    expect(fallback).toContain('task task-fixture-1')
+    expect(fallback).toContain('迁移脚本')
+    expect(fallback).toContain('已完成')
+  })
+})

@@ -8,7 +8,8 @@
  * @module feishu4dsh/integrations/she/task-fold-controller
  */
 
-import type { GatewayTaskEvent, RenderTarget } from '@she/protocol'
+import type { RenderTarget } from '@she/protocol'
+import type { SheTaskEvent } from './task-terminal.js'
 import {
   markArtifactSent,
   markFinalTextSent,
@@ -37,7 +38,7 @@ export interface TaskFoldRenderer {
     delivery: TaskFoldFinalArtifact,
     state: TaskFoldState,
   ): Promise<void>
-  renderImmediate(event: GatewayTaskEvent, target: RenderTarget): Promise<void>
+  renderImmediate(event: SheTaskEvent, target: RenderTarget): Promise<void>
 }
 
 export interface TaskFoldControllerOptions {
@@ -97,12 +98,12 @@ export class TaskFoldController {
   }
 
   /** Feed one task event whose RenderTarget is already known. */
-  async accept(event: GatewayTaskEvent, target: RenderTarget): Promise<void> {
+  async accept(event: SheTaskEvent, target: RenderTarget): Promise<void> {
     if (this.stopped) return
     await this.exclusive(event.taskId, async () => await this.acceptNow(event, target))
   }
 
-  private async acceptNow(event: GatewayTaskEvent, target: RenderTarget): Promise<void> {
+  private async acceptNow(event: SheTaskEvent, target: RenderTarget): Promise<void> {
     const previous = await this.options.store.load(event.taskId)
     const result = reduceTaskFold(previous, event, target, {
       historyLimit: this.historyLimit,

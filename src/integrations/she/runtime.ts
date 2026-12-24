@@ -69,12 +69,29 @@ import type { SheIntegrationConfig } from './config.js'
 import { InboundAttachmentError } from '../../attachments.js'
 import type { SheAttachmentUploadInput } from './inbound-attachments.js'
 import {
+  isWorkerTaskIdentity,
   MemoryTaskFoldStore,
+  type TaskFoldState,
   type TaskFoldStore,
   type TaskProgressMode,
 } from './task-fold.js'
 import { TaskFoldController, type TaskFoldRenderer } from './task-fold-controller.js'
 import { taskProgressFallbackText } from './task-progress-card.js'
+import {
+  buildTaskTerminalEnvelope,
+  composeTaskTerminalText,
+  isTaskTerminalEnvelope,
+  taskSeqFromRef,
+  type SheMessageResultWithKey,
+  type SheTaskEvent,
+  type TaskTerminalEnvelope,
+  type TaskTerminalStatus,
+} from './task-terminal.js'
+import {
+  connectorIdOf,
+  conversationKeyOf,
+  optionalString,
+} from './protocol-compat.js'
 
 /** Full public SHE client surface consumed by the runtime. */
 export interface SheRuntimeClient extends SheProbeClient {
@@ -134,6 +151,12 @@ export interface SheIntegrationRuntimeOptions {
   readonly pendingTaskEventLimit?: number
   /** Progress presentation mode; default collapse. */
   readonly progressMode?: TaskProgressMode
+  /**
+   * Worker subtask terminal visibility. Default `summary-only` suppresses
+   * standalone Worker final text/artifacts so only the root/Coordinator reply
+   * reaches the user. `visible` adds explicit Worker attribution instead.
+   */
+  readonly workerTaskDisplay?: 'summary-only' | 'visible'
   /** Durable task fold state; defaults to in-memory for tests. */
   readonly taskFoldStore?: TaskFoldStore
   readonly taskFoldHistoryLimit?: number
@@ -184,7 +207,7 @@ function failure(
  * correlation. @she/client performs protocol typing but not deep runtime
  * validation; this keeps malformed responses from poisoning target maps.
  */
-function validMessageResult(value: unknown): GatewayMessageResult {
+function validMessageResult(value: unknown): SheMessageResultWithKey {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('invalid GatewayMessageResult from SHE: expected an object')
   }
@@ -198,11 +221,17 @@ function validMessageResult(value: unknown): GatewayMessageResult {
   if (record.topicId !== undefined && typeof record.topicId !== 'string') {
     throw new Error('invalid GatewayMessageResult from SHE: topicId must be a string')
   }
+  if (record.conversationKey !== undefined && typeof record.conversationKey !== 'string') {
+    throw new Error('invalid GatewayMessageResult from SHE: conversationKey must be a string')
+  }
   return {
     accepted: record.accepted,
     requestId: record.requestId,
     ...(typeof record.taskId === 'string' ? { taskId: record.taskId } : {}),
     ...(typeof record.topicId === 'string' ? { topicId: record.topicId } : {}),
+    ...(typeof record.conversationKey === 'string' && record.conversationKey !== ''
+      ? { conversationKey: record.conversationKey }
+      : {}),
   }
 }
 
@@ -216,14 +245,122 @@ function targetOf(event: GatewayInboundEventLike): RenderTarget {
 /** Structural subset shared by all gateway inbound events. */
 type GatewayInboundEventLike = GatewayInboundEvent
 
+const TARGET_MAP_LIMIT = 512
+const TOPIC_WINDOW_LIMIT = 16
+const TREE_LINK_LIMIT = 2_048
+const TREE_WALK_LIMIT = 32
+
+interface SheTargetContext {
+  readonly taskId?: string
+  readonly parentTaskId?: string
+  readonly rootTaskId?: string
+  readonly topicId?: string
+  readonly connectorId?: string
+  readonly conversationKey?: string
+}
+
+interface TopicTargetRecord {
+  readonly target: RenderTarget
+  readonly connectorId?: string
+}
+
+interface TaskTreeLink {
+  readonly parentTaskId?: string
+  readonly rootTaskId?: string
+}
+
+interface TargetResolution {
+  readonly target?: RenderTarget
+  readonly issue?: 'ambiguous_topic' | 'unmapped'
+}
+
 interface PendingTaskEvent {
-  readonly event: GatewayTaskEvent
+  readonly event: SheTaskEvent
   readonly timer: ReturnType<typeof setTimeout>
 }
 
 interface PendingApprovalEvent {
   readonly event: SheGatewayApprovalEvent
   readonly timer: ReturnType<typeof setTimeout>
+}
+
+/** Composite key for principal-scoped SHE conversation correlation. */
+function conversationTargetKey(connectorId: string | undefined, conversationKey: string): string {
+  return `${connectorId ?? ''}\u0000${conversationKey}`
+}
+
+function taskTargetContext(event: SheTaskEvent): SheTargetContext {
+  const record = event as unknown as Record<string, unknown>
+  return {
+    taskId: event.taskId,
+    ...(optionalString(record.parentTaskId) === undefined ? {} : { parentTaskId: optionalString(record.parentTaskId) }),
+    ...(optionalString(record.rootTaskId) === undefined ? {} : { rootTaskId: optionalString(record.rootTaskId) }),
+    ...(optionalString(record.topicId) === undefined ? {} : { topicId: optionalString(record.topicId) }),
+    ...(optionalString(record.connectorId) === undefined ? {} : { connectorId: optionalString(record.connectorId) }),
+    ...(conversationKeyOf(event) === undefined ? {} : { conversationKey: conversationKeyOf(event) }),
+  }
+}
+
+function approvalTargetContext(event: SheGatewayApprovalEvent): SheTargetContext {
+  const taskId = event.taskId ?? event.approval.request.context?.taskId
+  const topicId = event.topicId ?? event.approval.request.context?.topicId
+  return {
+    ...(taskId === undefined ? {} : { taskId }),
+    ...(topicId === undefined ? {} : { topicId }),
+    ...(optionalString(event.connectorId) === undefined ? {} : { connectorId: optionalString(event.connectorId) }),
+    ...(conversationKeyOf(event) === undefined ? {} : { conversationKey: conversationKeyOf(event) }),
+  }
+}
+
+function taskDiagnostic(event: SheTaskEvent): string {
+  const context = taskTargetContext(event)
+  return [
+    `eventId=${event.eventId}`,
+    `taskId=${event.taskId}`,
+    `topicId=${context.topicId ?? '-'}`,
+    `parentTaskId=${context.parentTaskId ?? '-'}`,
+    `rootTaskId=${context.rootTaskId ?? '-'}`,
+    `conversationKey=${context.conversationKey ?? '-'}`,
+  ].join(' ')
+}
+
+function approvalDiagnostic(event: SheGatewayApprovalEvent): string {
+  const context = approvalTargetContext(event)
+  return [
+    `eventId=${event.eventId}`,
+    `approvalId=${event.approvalId}`,
+    `taskId=${context.taskId ?? '-'}`,
+    `topicId=${context.topicId ?? '-'}`,
+    `conversationKey=${context.conversationKey ?? '-'}`,
+  ].join(' ')
+}
+
+function terminalStatusOfState(status: TaskFoldState['status']): TaskTerminalStatus {
+  switch (status) {
+    case 'completed': return 'succeeded'
+    case 'failed': return 'failed'
+    case 'cancelled': return 'cancelled'
+    case 'interrupted': return 'interrupted'
+    case 'needs_attention': return 'needs_attention'
+    default: return 'succeeded'
+  }
+}
+
+function taskTerminalEnvelopeForState(state: TaskFoldState): TaskTerminalEnvelope {
+  if (isTaskTerminalEnvelope(state.terminalEnvelope)) return state.terminalEnvelope
+  const seq = state.seq ?? taskSeqFromRef(state.taskRef)
+  return buildTaskTerminalEnvelope({
+    taskId: state.taskId,
+    status: terminalStatusOfState(state.status),
+    ...(state.title === undefined ? {} : { title: state.title }),
+    ...(seq === undefined ? {} : { seq }),
+    ...(state.parentTaskId === undefined ? {} : { parentTaskId: state.parentTaskId }),
+    ...(state.rootTaskId === undefined ? {} : { rootTaskId: state.rootTaskId }),
+    ...(state.sourceAgentId === undefined ? {} : { sourceAgentId: state.sourceAgentId }),
+    ...(state.sourceAgentRole === undefined ? {} : { sourceAgentRole: state.sourceAgentRole }),
+    ...(state.resultPath === undefined ? {} : { resultPath: state.resultPath }),
+    ...(state.summary === undefined ? {} : { summary: state.summary }),
+  })
 }
 
 function approvalStatusForEvent(event: SheGatewayApprovalEvent): SheApprovalStatus {
@@ -238,18 +375,6 @@ function approvalForEvent(event: SheGatewayApprovalEvent): SheAnyApprovalView {
   const status = approvalStatusForEvent(event)
   if (event.approval.status === status) return event.approval
   return { ...event.approval, status }
-}
-
-function approvalTargetContext(event: SheGatewayApprovalEvent): {
-  readonly taskId?: string
-  readonly topicId?: string
-} {
-  const taskId = event.taskId ?? event.approval.request.context?.taskId
-  const topicId = event.topicId ?? event.approval.request.context?.topicId
-  return {
-    ...(taskId === undefined ? {} : { taskId }),
-    ...(topicId === undefined ? {} : { topicId }),
-  }
 }
 
 function errorIntent(requestId: string, error: unknown): {
@@ -286,11 +411,20 @@ export class SheIntegrationRuntime {
   private readonly cursorStore: SheEventCursorStore
   /** Card message id -> original target, used to preserve thread/conversation on clicks. */
   private readonly renderedTargets = new Map<string, RenderTarget>()
+  /** Exact taskId -> render target, established only by accepted receipts/inheritance. */
   private readonly taskTargets = new Map<string, RenderTarget>()
-  private readonly topicTargets = new Map<string, RenderTarget>()
+  /** Principal-scoped (connectorId, conversationKey) -> target correlation. */
+  private readonly conversationTargets = new Map<string, RenderTarget>()
+  /**
+   * Topic -> all known windows. Topic is only a compatibility label; a topic
+   * shared by multiple windows is ambiguous and never silently picks one.
+   */
+  private readonly topicTargets = new Map<string, Map<string, TopicTargetRecord>>()
+  /** taskId -> parent/root links used to resolve delegated subtree events. */
+  private readonly taskTreeLinks = new Map<string, TaskTreeLink>()
   /** Artifacts already sent or represented as text, so event+RenderIntent do not duplicate. */
   private readonly deliveredArtifacts = new Set<string>()
-  /** Task events that arrived before their message/command HTTP result mapped a target. */
+  /** Task events that arrived before a target could be resolved safely. */
   private readonly pendingTaskEvents = new Map<string, PendingTaskEvent>()
   private readonly pendingTaskEventTtlMs: number
   private readonly pendingTaskEventLimit: number
@@ -302,6 +436,7 @@ export class SheIntegrationRuntime {
   private readonly pendingApprovalEventTtlMs: number
   private readonly pendingApprovalEventLimit: number
   private readonly progressMode: TaskProgressMode
+  private readonly workerTaskDisplay: 'summary-only' | 'visible'
   private readonly foldController: TaskFoldController | undefined
 
   constructor(private readonly options: SheIntegrationRuntimeOptions) {
@@ -312,6 +447,7 @@ export class SheIntegrationRuntime {
     this.pendingApprovalEventTtlMs = options.approvalEventTtlMs ?? 30_000
     this.pendingApprovalEventLimit = options.approvalEventLimit ?? 256
     this.progressMode = options.progressMode ?? 'collapse'
+    this.workerTaskDisplay = options.workerTaskDisplay ?? 'summary-only'
     if (this.progressMode !== 'verbose') {
       const renderer: TaskFoldRenderer = {
         canUpdateStatus: this.options.adapter.canUpdateTaskProgress === true,
@@ -331,26 +467,39 @@ export class SheIntegrationRuntime {
           })
         },
         renderFinalText: async (target, text, state) => {
+          const worker = isWorkerTaskIdentity(state)
+          if (worker && this.workerTaskDisplay !== 'visible') return
+          const envelope = taskTerminalEnvelopeForState(state)
+          const renderedText = composeTaskTerminalText(
+            envelope,
+            text,
+            worker ? { workerAgentId: state.sourceAgentId ?? 'worker' } : {},
+          )
           await this.options.adapter.render(target, {
             kind: 'text',
             renderId: `task:${state.taskId}:final-text`,
             sequence: state.lastSequence,
             format: 'markdown',
-            text,
+            text: renderedText,
           })
         },
-        renderFinalArtifact: async (target, delivery) => {
+        renderFinalArtifact: async (target, delivery, state) => {
+          const worker = isWorkerTaskIdentity(state)
+          if (worker && this.workerTaskDisplay !== 'visible') return
+          const baseCaption = delivery.artifact.caption ?? delivery.artifact.fileName
           await this.options.adapter.render(target, {
             kind: 'file',
             renderId: `task:${delivery.eventId}:artifact`,
             sequence: delivery.sequence,
             artifact: delivery.artifact,
-            caption: delivery.artifact.caption ?? delivery.artifact.fileName,
+            caption: worker
+              ? `Worker: ${state.sourceAgentId ?? 'worker'} · ${baseCaption}`
+              : baseCaption,
             approval: 'channel-policy',
           })
         },
         renderImmediate: async (event, target) => {
-          const intent = renderTaskEvent(event)
+          const intent = renderTaskEvent(event as unknown as GatewayTaskEvent)
           if (intent !== undefined) await this.options.adapter.render(target, intent)
         },
       }
@@ -563,9 +712,21 @@ export class SheIntegrationRuntime {
     return this.taskTargets.get(taskId)
   }
 
-  /** Original target remembered from one topicId (diagnostics and tests). */
+  /** Original target remembered from one topicId, only when unambiguous. */
   targetForTopic(topicId: string): RenderTarget | undefined {
-    return this.topicTargets.get(topicId)
+    const bucket = this.topicTargets.get(topicId)
+    if (bucket === undefined) return undefined
+    const distinct = new Map<string, RenderTarget>()
+    for (const record of bucket.values()) {
+      distinct.set(record.target.conversation.id, record.target)
+    }
+    if (distinct.size !== 1) return undefined
+    return distinct.values().next().value
+  }
+
+  /** Target correlated by (connectorId, principal-scoped conversationKey). */
+  targetForConversation(connectorId: string | undefined, conversationKey: string): RenderTarget | undefined {
+    return this.conversationTargets.get(conversationTargetKey(connectorId, conversationKey))
   }
 
   /**
@@ -590,16 +751,20 @@ export class SheIntegrationRuntime {
     const client = this.client
     if (client === undefined) throw new Error('SHE runtime is not ready')
     const target = targetOf(event)
+    const connectorId = connectorIdOf(event)
     const requestId = (event as { readonly requestId?: string }).requestId ?? 'unknown'
+    // Record the inbound conversation before calling SHE so an event that races
+    // ahead of the HTTP receipt can still resolve if it carries conversationKey.
+    this.rememberConversationTarget(connectorId, event.conversation.id, target)
     try {
       if (event.kind === 'command') {
         const result = await client.command(event)
-        await this.renderResult(target, result)
+        await this.renderResult(target, result, connectorId)
         return true
       }
       if (event.kind === 'interaction') {
         const result = await client.interaction(event)
-        await this.renderResult(target, result)
+        await this.renderResult(target, result, connectorId)
         return true
       }
       if (event.kind === 'message') {
@@ -607,10 +772,13 @@ export class SheIntegrationRuntime {
           throw new Error('SHE client does not expose direct messages (/v1/messages); upgrade @she/client or enable the SHE message service')
         }
         const result = validMessageResult(await client.message(event))
-        await this.renderResult(target, result)
-        if (result.accepted && result.taskId === undefined && result.topicId === undefined) {
+        await this.renderResult(target, result, connectorId)
+        if (result.accepted
+          && result.taskId === undefined
+          && result.topicId === undefined
+          && result.conversationKey === undefined) {
           this.options.onError?.(new Error(
-            'SHE accepted the message without taskId/topicId; later task events cannot be correlated to this Feishu conversation',
+            'SHE accepted the message without taskId/topicId/conversationKey; later task events cannot be correlated to this Feishu conversation',
           ))
         }
         return true
@@ -648,23 +816,34 @@ export class SheIntegrationRuntime {
     this.lastTransitionAtValue = Date.now()
   }
 
-  /** Route or buffer one additive SHE approval event. */
+  /** Route or buffer one additive SHE approval event using the shared resolver. */
   private async handleApprovalEvent(event: SheGatewayApprovalEvent): Promise<void> {
     const context = approvalTargetContext(event)
-    const target = this.taskTargets.get(context.taskId ?? '')
-      ?? this.topicTargets.get(context.topicId ?? '')
-    if (target === undefined) {
+    const resolution = this.resolveTarget(context)
+    if (resolution.target === undefined) {
+      if (resolution.issue === 'ambiguous_topic') {
+        this.options.onError?.(new Error(
+          `SHE approval event cannot use ambiguous topic ${context.topicId ?? '-'}: multiple Feishu RenderTargets share this topic; refusing to guess (${approvalDiagnostic(event)})`,
+        ))
+      }
       this.bufferApprovalEvent(event)
       return
     }
+    const target = resolution.target
+    if (context.taskId !== undefined) this.rememberTarget(this.taskTargets, context.taskId, target)
+    if (context.conversationKey !== undefined) {
+      this.rememberConversationTarget(context.connectorId, context.conversationKey, target)
+    }
     await this.renderApprovalEvent(event, target)
+    await this.flushPendingApprovalEvents()
+    await this.flushPendingTaskEvents()
   }
 
   private bufferApprovalEvent(event: SheGatewayApprovalEvent): void {
     if (this.pendingApprovalEvents.has(event.eventId)) return
     if (this.pendingApprovalEvents.size >= this.pendingApprovalEventLimit) {
       this.options.onError?.(new Error(
-        `SHE approval event ${event.eventId} (${event.approvalId}) dropped: pending approval buffer is full`,
+        `SHE approval event dropped: pending approval buffer is full (${approvalDiagnostic(event)})`,
       ))
       return
     }
@@ -673,7 +852,7 @@ export class SheIntegrationRuntime {
       if (pending === undefined) return
       this.pendingApprovalEvents.delete(event.eventId)
       this.options.onError?.(new Error(
-        `SHE approval event ${event.eventId} (${event.approvalId}) has no correlated Feishu RenderTarget after ${String(this.pendingApprovalEventTtlMs)}ms; not sending a card`,
+        `SHE approval event has no correlated Feishu RenderTarget after ${String(this.pendingApprovalEventTtlMs)}ms; not sending a card (${approvalDiagnostic(event)})`,
       ))
     }, this.pendingApprovalEventTtlMs)
     timer.unref?.()
@@ -685,15 +864,23 @@ export class SheIntegrationRuntime {
     this.pendingApprovalEvents.clear()
   }
 
-  private async flushPendingApprovalEvents(taskId: string | undefined, topicId: string | undefined): Promise<void> {
-    if (taskId === undefined && topicId === undefined) return
-    for (const [key, pending] of this.pendingApprovalEvents) {
-      const context = approvalTargetContext(pending.event)
-      if ((taskId !== undefined && context.taskId === taskId)
-        || (topicId !== undefined && context.topicId === topicId)) {
+  private async flushPendingApprovalEvents(): Promise<void> {
+    let progressed = true
+    while (progressed) {
+      progressed = false
+      for (const [key, pending] of [...this.pendingApprovalEvents.entries()]) {
+        if (!this.pendingApprovalEvents.has(key)) continue
+        const context = approvalTargetContext(pending.event)
+        const target = this.resolveTarget(context).target
+        if (target === undefined) continue
         clearTimeout(pending.timer)
         this.pendingApprovalEvents.delete(key)
-        await this.handleApprovalEvent(pending.event)
+        if (context.taskId !== undefined) this.rememberTarget(this.taskTargets, context.taskId, target)
+        if (context.conversationKey !== undefined) {
+          this.rememberConversationTarget(context.connectorId, context.conversationKey, target)
+        }
+        await this.renderApprovalEvent(pending.event, target)
+        progressed = true
       }
     }
   }
@@ -926,13 +1113,122 @@ export class SheIntegrationRuntime {
     return stored
   }
 
-  /** Resolve a target now, or buffer the event until a result maps task/topic. */
+  /**
+   * Strict target resolution order:
+   * exact taskId -> conversationKey -> task-tree inheritance -> unique,
+   * conflict-free topic compatibility fallback. Topic fallback requires an
+   * event connectorId that matches a registered window; PWA/background events
+   * without connector identity never fall back to a Feishu window.
+   */
+  private resolveTarget(context: SheTargetContext): TargetResolution {
+    if (context.taskId !== undefined) {
+      const exact = this.taskTargets.get(context.taskId)
+      if (exact !== undefined) return { target: exact }
+    }
+    if (context.conversationKey !== undefined) {
+      const correlated = this.conversationTargets.get(
+        conversationTargetKey(context.connectorId, context.conversationKey),
+      )
+      if (correlated !== undefined) return { target: correlated }
+    }
+
+    const queue: string[] = []
+    const visited = new Set<string>()
+    const push = (taskId: string | undefined): void => {
+      if (taskId === undefined || taskId === '' || visited.has(taskId)) return
+      visited.add(taskId)
+      queue.push(taskId)
+    }
+    push(context.parentTaskId)
+    push(context.rootTaskId)
+    if (context.taskId !== undefined) {
+      const link = this.taskTreeLinks.get(context.taskId)
+      push(link?.parentTaskId)
+      push(link?.rootTaskId)
+    }
+    let steps = 0
+    while (queue.length > 0 && steps < TREE_WALK_LIMIT) {
+      const candidate = queue.shift()
+      if (candidate === undefined) break
+      const inherited = this.taskTargets.get(candidate)
+      if (inherited !== undefined) {
+        if (context.taskId !== undefined) {
+          this.rememberTarget(this.taskTargets, context.taskId, inherited)
+        }
+        return { target: inherited }
+      }
+      const link = this.taskTreeLinks.get(candidate)
+      push(link?.parentTaskId)
+      push(link?.rootTaskId)
+      steps += 1
+    }
+
+    // Topic is only a legacy compatibility label. It is never authoritative,
+    // and multiple distinct windows for one topic fail closed as ambiguous.
+    if (context.topicId !== undefined && context.connectorId !== undefined) {
+      const bucket = this.topicTargets.get(context.topicId)
+      if (bucket !== undefined) {
+        const matches = new Map<string, RenderTarget>()
+        for (const record of bucket.values()) {
+          if (record.connectorId === context.connectorId) {
+            matches.set(record.target.conversation.id, record.target)
+          }
+        }
+        if (matches.size === 1) return { target: matches.values().next().value }
+        if (matches.size > 1) return { issue: 'ambiguous_topic' }
+      }
+    }
+    return { issue: 'unmapped' }
+  }
+
+  /** Record a task-tree edge observed on any task event. */
+  private rememberTaskTree(event: SheTaskEvent): void {
+    const parentTaskId = optionalString((event as unknown as Record<string, unknown>).parentTaskId)
+    const rootTaskId = optionalString((event as unknown as Record<string, unknown>).rootTaskId)
+    if (parentTaskId === undefined && rootTaskId === undefined) return
+    const existing = this.taskTreeLinks.get(event.taskId)
+    const next: TaskTreeLink = {
+      ...(existing?.parentTaskId === undefined ? {} : { parentTaskId: existing.parentTaskId }),
+      ...(existing?.rootTaskId === undefined ? {} : { rootTaskId: existing.rootTaskId }),
+      ...(parentTaskId === undefined ? {} : { parentTaskId }),
+      ...(rootTaskId === undefined ? {} : { rootTaskId }),
+    }
+    this.taskTreeLinks.delete(event.taskId)
+    this.taskTreeLinks.set(event.taskId, next)
+    while (this.taskTreeLinks.size > TREE_LINK_LIMIT) {
+      const oldest = this.taskTreeLinks.keys().next()
+      if (oldest.done === true) break
+      this.taskTreeLinks.delete(oldest.value)
+    }
+  }
+
+  /** Resolve a target now, or buffer the event until a safe mapping arrives. */
   private async handleTaskEvent(event: GatewayTaskEvent): Promise<void> {
-    const target = this.taskTargets.get(event.taskId) ?? this.topicTargets.get(event.topicId)
-    if (target === undefined) {
-      this.bufferTaskEvent(event)
+    const taskEvent = event as unknown as SheTaskEvent
+    this.rememberTaskTree(taskEvent)
+    const context = taskTargetContext(taskEvent)
+    const resolution = this.resolveTarget(context)
+    if (resolution.target === undefined) {
+      if (resolution.issue === 'ambiguous_topic') {
+        this.options.onError?.(new Error(
+          `SHE task event cannot use ambiguous topic ${context.topicId ?? '-'}: multiple Feishu RenderTargets share this topic; refusing to guess (${taskDiagnostic(taskEvent)})`,
+        ))
+      }
+      this.bufferTaskEvent(taskEvent)
       return
     }
+    const target = resolution.target
+    this.rememberTarget(this.taskTargets, taskEvent.taskId, target)
+    if (context.conversationKey !== undefined) {
+      this.rememberConversationTarget(context.connectorId, context.conversationKey, target)
+    }
+    await this.processTaskEventWithTarget(taskEvent, target)
+    await this.flushPendingTaskEvents()
+    await this.flushPendingApprovalEvents()
+  }
+
+  /** Fold/render one task event after a target has been accepted. */
+  private async processTaskEventWithTarget(event: SheTaskEvent, target: RenderTarget): Promise<void> {
     if (this.progressMode !== 'verbose' && this.foldController !== undefined) {
       await this.foldController.accept(event, target)
       return
@@ -941,7 +1237,7 @@ export class SheIntegrationRuntime {
   }
 
   /** Render one task event once a target is known (legacy verbose mode). */
-  private async renderVerboseTaskEventForTarget(event: GatewayTaskEvent, target: RenderTarget): Promise<void> {
+  private async renderVerboseTaskEventForTarget(event: SheTaskEvent, target: RenderTarget): Promise<void> {
     if (event.type === 'artifact.created' && !this.deliveredArtifacts.has(event.artifact.id)) {
       await this.renderAndRemember(target, {
         kind: 'file',
@@ -952,13 +1248,13 @@ export class SheIntegrationRuntime {
         approval: 'channel-policy',
       })
     } else {
-      const intent = renderTaskEvent(event)
+      const intent = renderTaskEvent(event as unknown as GatewayTaskEvent)
       if (intent !== undefined) await this.renderAndRemember(target, intent)
     }
-    await this.options.adapter.onTaskEvent?.(event)
+    await this.options.adapter.onTaskEvent?.(event as unknown as GatewayTaskEvent)
   }
 
-  private bufferTaskEvent(event: GatewayTaskEvent): void {
+  private bufferTaskEvent(event: SheTaskEvent): void {
     const key = `${event.taskId}:${event.eventId}`
     if (this.pendingTaskEvents.has(key)) return
     if (this.pendingTaskEvents.size >= this.pendingTaskEventLimit) {
@@ -969,36 +1265,43 @@ export class SheIntegrationRuntime {
           clearTimeout(dropped.timer)
           this.pendingTaskEvents.delete(oldest.value)
           this.options.onError?.(new Error(
-            `SHE task event buffer full; dropped ${dropped.event.eventId} for task ${dropped.event.taskId}`,
+            `SHE task event buffer full; dropped buffered event (${taskDiagnostic(dropped.event)})`,
           ))
         }
       }
     }
     const timer = setTimeout(() => {
       this.pendingTaskEvents.delete(key)
-      if (event.type === 'artifact.created') {
-        this.options.onError?.(new Error(
-          `SHE artifact ${event.artifact.fileName} has no correlated Feishu RenderTarget; message result lacked taskId/topicId or event arrived before it`,
-        ))
-      }
+      const prefix = event.type === 'artifact.created'
+        ? `SHE artifact ${event.artifact.fileName}`
+        : 'SHE task event'
+      this.options.onError?.(new Error(
+        `${prefix} has no correlated Feishu RenderTarget after ${String(this.pendingTaskEventTtlMs)}ms; refusing to send (${taskDiagnostic(event)})`,
+      ))
     }, this.pendingTaskEventTtlMs)
     timer.unref?.()
     this.pendingTaskEvents.set(key, { event, timer })
   }
 
-  /** Flush buffered task events once one result reveals its task/topic target. */
-  private async flushPendingTaskEvents(taskId: string | undefined, topicId: string | undefined): Promise<void> {
-    if (taskId === undefined && topicId === undefined) return
-    const matches = [...this.pendingTaskEvents.entries()].filter(([, pending]) =>
-      (taskId !== undefined && pending.event.taskId === taskId)
-      || (topicId !== undefined && pending.event.topicId === topicId))
-    for (const [key, pending] of matches) {
-      clearTimeout(pending.timer)
-      this.pendingTaskEvents.delete(key)
-      const target = this.taskTargets.get(pending.event.taskId)
-        ?? this.topicTargets.get(pending.event.topicId)
-      if (target === undefined) continue
-      await this.handleTaskEvent(pending.event)
+  /** Flush buffered task events once safe mappings/task-tree links appear. */
+  private async flushPendingTaskEvents(): Promise<void> {
+    let progressed = true
+    while (progressed) {
+      progressed = false
+      for (const [key, pending] of [...this.pendingTaskEvents.entries()]) {
+        if (!this.pendingTaskEvents.has(key)) continue
+        const context = taskTargetContext(pending.event)
+        const target = this.resolveTarget(context).target
+        if (target === undefined) continue
+        clearTimeout(pending.timer)
+        this.pendingTaskEvents.delete(key)
+        this.rememberTarget(this.taskTargets, pending.event.taskId, target)
+        if (context.conversationKey !== undefined) {
+          this.rememberConversationTarget(context.connectorId, context.conversationKey, target)
+        }
+        await this.processTaskEventWithTarget(pending.event, target)
+        progressed = true
+      }
     }
   }
 
@@ -1010,33 +1313,76 @@ export class SheIntegrationRuntime {
   private async renderResult(
     target: RenderTarget,
     result: GatewayCommandResult | GatewayInteractionResult | GatewayMessageResult,
+    connectorId?: string,
   ): Promise<void> {
-    if ('taskId' in result && result.taskId !== undefined) {
-      this.rememberTaskTarget(this.taskTargets, result.taskId, target)
-    }
-    if ('topicId' in result && result.topicId !== undefined) {
-      this.rememberTaskTarget(this.topicTargets, result.topicId, target)
+    const accepted = result.accepted === true
+    if (accepted) {
+      if ('taskId' in result && result.taskId !== undefined) {
+        this.rememberTarget(this.taskTargets, result.taskId, target)
+      }
+      if ('topicId' in result && result.topicId !== undefined) {
+        this.rememberTopicTarget(result.topicId, connectorId, target)
+      }
+      const conversationKey = (result as { readonly conversationKey?: unknown }).conversationKey
+      if (typeof conversationKey === 'string' && conversationKey !== '') {
+        this.rememberConversationTarget(connectorId, conversationKey, target)
+      }
     }
     const renderIntents = 'commandResult' in result ? result.commandResult?.renderIntents ?? [] : []
     for (const intent of renderIntents) {
       await this.renderAndRemember(target, intent)
     }
-    await this.flushPendingTaskEvents(
-      'taskId' in result ? result.taskId : undefined,
-      'topicId' in result ? result.topicId : undefined,
-    )
-    await this.flushPendingApprovalEvents(
-      'taskId' in result ? result.taskId : undefined,
-      'topicId' in result ? result.topicId : undefined,
-    )
+    if (accepted) {
+      await this.flushPendingTaskEvents()
+      await this.flushPendingApprovalEvents()
+    }
   }
 
-  private rememberTaskTarget(map: Map<string, RenderTarget>, key: string, target: RenderTarget): void {
+  private rememberTarget(map: Map<string, RenderTarget>, key: string, target: RenderTarget): void {
+    if (key === '') return
     map.set(key, target)
-    while (map.size > 512) {
+    while (map.size > TARGET_MAP_LIMIT) {
       const oldest = map.keys().next()
       if (oldest.done === true) break
       map.delete(oldest.value)
+    }
+  }
+
+  private rememberConversationTarget(
+    connectorId: string | undefined,
+    conversationKey: string,
+    target: RenderTarget,
+  ): void {
+    if (conversationKey === '') return
+    this.rememberTarget(this.conversationTargets, conversationTargetKey(connectorId, conversationKey), target)
+  }
+
+  private rememberTopicTarget(
+    topicId: string,
+    connectorId: string | undefined,
+    target: RenderTarget,
+  ): void {
+    if (topicId === '') return
+    let bucket = this.topicTargets.get(topicId)
+    if (bucket === undefined) {
+      bucket = new Map<string, TopicTargetRecord>()
+      this.topicTargets.set(topicId, bucket)
+      while (this.topicTargets.size > TARGET_MAP_LIMIT) {
+        const oldest = this.topicTargets.keys().next()
+        if (oldest.done === true) break
+        this.topicTargets.delete(oldest.value)
+      }
+    }
+    const windowKey = `${connectorId ?? ''}\u0000${target.conversation.id}`
+    if (bucket.has(windowKey)) bucket.delete(windowKey)
+    bucket.set(windowKey, {
+      target,
+      ...(connectorId === undefined ? {} : { connectorId }),
+    })
+    while (bucket.size > TOPIC_WINDOW_LIMIT) {
+      const oldest = bucket.keys().next()
+      if (oldest.done === true) break
+      bucket.delete(oldest.value)
     }
   }
 

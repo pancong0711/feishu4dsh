@@ -94,8 +94,8 @@ bash scripts/install-user-services.sh --enable
 | 文件 | DSH：入站 `inbox/`；`send_file` 出站，群聊逐次审批。SHE：飞书/钉钉入站附件下载后上传到 SHE 并物化到沙箱，超限/失败明确报错；钉钉出站文件受 sampleFile 格式约束 |
 | 服务信息 | `/info` 只读展示插件版本、传输、工作区与 service/journal 命令 |
 | i18n | `locale: auto` 自动跟随读者语言 |
-| SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；消费 SHE 顶层审批事件并支持权限/任务执行审批卡与 resolve/cancel；不需要 `/she` |
-| 任务进度折叠 | SHE 任务按 taskId 聚合；Feishu 用可更新状态卡，DingTalk 首期用终态文本摘要；最终正文/final artifact 各发送一次 |
+| SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；消费 SHE 顶层审批事件并支持权限/任务执行审批卡与 resolve/cancel；任务事件按 `taskId → conversationKey → 任务树 → 唯一无冲突 topic 回退` 路由，多窗口同 topic 时 fail-closed 并报诊断；不需要 `/she` |
+| 任务进度折叠 | SHE 任务按 taskId 聚合；Feishu 用可更新状态卡，DingTalk 首期用终态文本摘要；终态正文带 `任务已完成 · 任务编号 #<seq> · task <id> · <title>` 头，状态卡含完整 taskId/标题/Parent/Root/Result path；Worker 子任务默认只更新状态卡不单独弹出；最终正文/final artifact 各发送一次 |
 | 多平台选择 | `channel: feishu`（默认）/ `channel: dingtalk`；同一套 connector identity、capability、状态和 DSH/SHE backend |
 | 钉钉通道 | DSH 与 SHE 均可接入 DingTalk Stream Mode；文本/Markdown 双向、入站文件/图片/音视频与出站文件；卡片/审批/图片出站仍明确降级 |
 
@@ -116,8 +116,12 @@ feishu4dsh-gateway
 - 普通文本 → SHE `GatewayMessageEvent`，直接进入 SHE；
 - SHE 顶层 `approval` 事件 → 飞书权限/任务执行审批卡；按钮只提交 canonical once option，
   点击后按真实 `feishu:<open_id>` actor 调用 resolve/cancel（配置 HMAC 密钥时签名）；
-- 0.29.0：dsh `0.2.1-rc.2` / `0.3.0-rc.2` 双代适配；依赖 SHE 正式 packages `v0.1.5-packages.1`
+- 0.30.0：dsh `0.2.1-rc.2` / `0.3.0-rc.2` 双代适配；依赖 SHE 正式 packages `v0.1.5-packages.1`
   （`@she/protocol 0.1.3` / `@she/client 0.1.5`），`@she/client 0.1.5` 提供真实 `uploadAttachment`；
+- 任务目标路由优先 `taskTargets → conversationTargets`，再沿 `parentTaskId/rootTaskId` 继承；
+  `topicId` 只作唯一无冲突时的兼容回退，同 topic 多窗口或 PWA/后台事件不会被猜窗发送；
+- 终态正文/状态卡消费 SHE 任务身份与 `TaskTerminalEnvelope`（缺失时同格式降级）；
+  Worker 子任务默认 `summary-only`，不把子任务原文当无归属回复发到用户窗口；详见 `docs/CONFIG.md`；
 - 以 `/` 开头的输入 → 原文作为 `GatewayCommandInvocation` 透传，具体命令由 SHE 定义；
 - 不再使用 `/she` 作为入口；
 - 一个飞书 App 只能运行一个后端，不能同时启动 SHE 内置 gateway 与 feishu4dsh；
@@ -138,6 +142,9 @@ feishu4dsh-gateway --doctor-json --env-file ~/.config/feishu4dsh/feishu4dsh.env
 
 任务进度呈现默认 `collapse`，可用 `FEISHU4DSH_PROGRESS_MODE=compact|verbose` 调整；
 TaskFoldState 与事件 cursor 持久化，重放/重启不会重复创建状态卡或重复发送最终正文/文件。
+终态消息首位统一为 `任务已完成 · 任务编号 #<seq> · task <taskId> · <title>`（失败/取消/中断/等待补充信息替换状态词）；
+状态卡正文含完整 taskId、标题、Parent/Root/Result path。子任务默认不单独发送终态正文或文件，
+只更新状态卡；如需显式展示，可由 runtime 打开 `workerTaskDisplay: 'visible'`，输出会带 `Worker: <id>` 归属。
 
 配置 `FEISHU4DSH_HEALTH_PORT` 后，connector 只绑定 `127.0.0.1` 并提供：
 

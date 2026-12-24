@@ -147,12 +147,56 @@ describe('DingTalk task progress folding', () => {
       text: 'hello',
       mentionedBot: true,
     })
-    await waitFor(() => transport.sent.some(item => item.text.includes('任务 #1.1')) && transport.sent.some(item => item.text === 'The final answer is streamed through agent.delta(text).'))
-    const statusMessages = transport.sent.filter(item => item.text.includes('任务 #1.1'))
+    await waitFor(() => transport.sent.some(item => item.text.includes('任务编号 #1.1'))
+      && transport.sent.some(item => item.text.startsWith('任务已完成 · 任务编号 #? · task task-fixture-1 · 未命名任务\n')))
+    const statusMessages = transport.sent.filter(item => item.text.includes('任务编号 #1.1'))
     expect(statusMessages).toHaveLength(1)
     expect(statusMessages[0]?.text).toContain('已完成')
-    expect(transport.sent.filter(item => item.text === 'The final answer is streamed through agent.delta(text).')).toHaveLength(1)
+    const finalMessages = transport.sent.filter(item => item.text.startsWith('任务已完成 · 任务编号 #? · task task-fixture-1 · 未命名任务\n'))
+    expect(finalMessages).toHaveLength(1)
+    expect(finalMessages[0]?.text).toContain('The final answer is streamed through agent.delta(text).')
     expect(transport.sent.some(item => item.text.includes('Executing'))).toBe(false)
+    await gateway.stop()
+  })
+
+  it('suppresses Worker standalone final text in the default summary-only mode and shows full identity on status text', async () => {
+    const identity = {
+      title: '迁移脚本',
+      seq: 7,
+      parentTaskId: 'task-root-1',
+      rootTaskId: 'task-root-1',
+      sourceAgentId: 'worker-1',
+      sourceAgentRole: 'worker' as const,
+    }
+    const events: GatewayServerEvent[] = [
+      { type: 'task', event: { ...GATEWAY_V1_FIXTURES.taskEvents[0]!, ...identity } },
+      { type: 'task', event: { ...GATEWAY_V1_FIXTURES.taskEvents[2]!, ...identity } },
+      { type: 'task', event: { ...GATEWAY_V1_FIXTURES.completedEvent, ...identity } },
+    ]
+    const transport = new FakeDingTalkTransport()
+    const gateway = new DingTalkSheGateway({
+      config: config(),
+      version: 'test',
+      report: () => undefined,
+      transport,
+      createClient: async () => fakeClient(events),
+      taskFoldStore: new MemoryTaskFoldStore(),
+    })
+    await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    transport.emit({
+      messageId: 'msg-worker',
+      conversationId: 'cid-worker',
+      conversationType: 'single',
+      senderId: 'staff-1',
+      text: 'hello worker',
+      mentionedBot: true,
+    })
+    await waitFor(() => transport.sent.some(item => item.text.includes('任务编号 #7')))
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(transport.sent.some(item => item.text.includes('task task-fixture-1'))).toBe(true)
+    expect(transport.sent.some(item => item.text.includes('迁移脚本'))).toBe(true)
+    expect(transport.sent.some(item => item.text.startsWith('任务已完成 · '))).toBe(false)
+    expect(transport.sent.some(item => item.text.includes('The final answer is streamed through agent.delta(text).'))).toBe(false)
     await gateway.stop()
   })
 })

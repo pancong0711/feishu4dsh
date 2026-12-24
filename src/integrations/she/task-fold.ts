@@ -3,20 +3,28 @@
  *
  * SHE owns task semantics and emits platform-neutral task events. This module
  * groups one task's accepted/progress/tool/reasoning events into one bounded
- * display state, accumulates the final textual answer, and selects final
- * artifacts exactly once. It intentionally knows nothing about Feishu APIs.
+ * display state, persists additive task identity, accumulates the final
+ * textual answer, and selects final artifacts exactly once. It intentionally
+ * knows nothing about Feishu APIs.
  * @module feishu4dsh/integrations/she/task-fold
  */
 
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import type {
   GatewayArtifactRef,
-  GatewayTaskEvent,
   GatewayTaskFailureOutcome,
   RenderTarget,
 } from '@she/protocol'
+import {
+  buildTaskTerminalEnvelope,
+  isTaskTerminalEnvelope,
+  taskSeqFromRef,
+  type SheTaskEvent,
+  type TaskTerminalEnvelope,
+  type TaskTerminalStatus,
+} from './task-terminal.js'
 
 export type TaskProgressMode = 'collapse' | 'compact' | 'verbose'
 
@@ -59,7 +67,8 @@ export interface TaskFoldArtifactRecord {
 export interface TaskFoldState {
   readonly schema: 1
   readonly taskId: string
-  readonly topicId: string
+  /** Optional Topic label; topic is not a routing or permission key. */
+  readonly topicId?: string
   readonly target: RenderTarget
   readonly status: TaskFoldStatus
   readonly taskRef?: string
@@ -83,6 +92,19 @@ export interface TaskFoldState {
   readonly statusCardBroken?: boolean
   readonly finalTextSent: boolean
   readonly sentArtifactIds: readonly string[]
+  /** Host-owned immutable task identity (additive schema-1 fields). */
+  readonly title?: string
+  readonly seq?: number
+  readonly parentTaskId?: string
+  readonly rootTaskId?: string
+  readonly sourceAgentId?: string
+  readonly sourceAgentRole?: 'coordinator' | 'worker'
+  readonly resultPath?: string
+  readonly connectorId?: string
+  readonly principalId?: string
+  readonly conversationKey?: string
+  /** Canonical terminal display envelope, when this task has reached a lifecycle end. */
+  readonly terminalEnvelope?: TaskTerminalEnvelope
 }
 
 export interface TaskFoldFinalArtifact {
@@ -102,7 +124,7 @@ export interface TaskFoldResult {
   /** Final artifacts that must be sent once, in event sequence order. */
   readonly finalArtifacts: readonly TaskFoldFinalArtifact[]
   /** Approval/interaction events must be surfaced immediately, not folded. */
-  readonly immediateEvent?: GatewayTaskEvent
+  readonly immediateEvent?: SheTaskEvent
 }
 
 export interface ReduceTaskFoldOptions {
@@ -135,17 +157,147 @@ function appendHistory(
   return [...history, normalized].slice(-limit)
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+function positiveSequence(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+function roleOf(value: unknown): 'coordinator' | 'worker' | undefined {
+  return value === 'coordinator' || value === 'worker' ? value : undefined
+}
+
+/**
+ * Interaction/approval events carry a UI title that is not the task title.
+ * Only lifecycle/task-scoped events may seed or update the immutable title.
+ */
+function eventTaskTitle(event: SheTaskEvent): string | undefined {
+  if (event.type === 'approval.requested'
+    || event.type === 'approval.resolved'
+    || event.type === 'interaction.requested') {
+    return undefined
+  }
+  return nonEmptyString((event as { readonly title?: unknown }).title)
+}
+
+interface TaskIdentity {
+  readonly topicId?: string
+  readonly title?: string
+  readonly seq?: number
+  readonly parentTaskId?: string
+  readonly rootTaskId?: string
+  readonly sourceAgentId?: string
+  readonly sourceAgentRole?: 'coordinator' | 'worker'
+  readonly resultPath?: string
+  readonly connectorId?: string
+  readonly principalId?: string
+  readonly conversationKey?: string
+}
+
+function identityOf(event: SheTaskEvent): TaskIdentity {
+  const record = event as unknown as Record<string, unknown>
+  return {
+    ...(nonEmptyString(record.topicId) === undefined ? {} : { topicId: nonEmptyString(record.topicId) }),
+    ...(eventTaskTitle(event) === undefined ? {} : { title: eventTaskTitle(event) }),
+    ...(positiveSequence(record.seq) === undefined ? {} : { seq: positiveSequence(record.seq) }),
+    ...(nonEmptyString(record.parentTaskId) === undefined ? {} : { parentTaskId: nonEmptyString(record.parentTaskId) }),
+    ...(nonEmptyString(record.rootTaskId) === undefined ? {} : { rootTaskId: nonEmptyString(record.rootTaskId) }),
+    ...(nonEmptyString(record.sourceAgentId) === undefined ? {} : { sourceAgentId: nonEmptyString(record.sourceAgentId) }),
+    ...(roleOf(record.sourceAgentRole) === undefined ? {} : { sourceAgentRole: roleOf(record.sourceAgentRole) }),
+    ...(nonEmptyString(record.resultPath) === undefined ? {} : { resultPath: nonEmptyString(record.resultPath) }),
+    ...(nonEmptyString(record.connectorId) === undefined ? {} : { connectorId: nonEmptyString(record.connectorId) }),
+    ...(nonEmptyString(record.principalId) === undefined ? {} : { principalId: nonEmptyString(record.principalId) }),
+    ...(nonEmptyString(record.conversationKey) === undefined ? {} : { conversationKey: nonEmptyString(record.conversationKey) }),
+  }
+}
+
+/** Fill only missing immutable identity fields; later events never overwrite them. */
+function mergeIdentity(state: TaskFoldState, event: SheTaskEvent): TaskFoldState {
+  const identity = identityOf(event)
+  return {
+    ...state,
+    ...(state.topicId === undefined && identity.topicId !== undefined ? { topicId: identity.topicId } : {}),
+    ...(state.title === undefined && identity.title !== undefined ? { title: identity.title } : {}),
+    ...(state.seq === undefined && identity.seq !== undefined ? { seq: identity.seq } : {}),
+    ...(state.parentTaskId === undefined && identity.parentTaskId !== undefined ? { parentTaskId: identity.parentTaskId } : {}),
+    ...(state.rootTaskId === undefined && identity.rootTaskId !== undefined ? { rootTaskId: identity.rootTaskId } : {}),
+    ...(state.sourceAgentId === undefined && identity.sourceAgentId !== undefined ? { sourceAgentId: identity.sourceAgentId } : {}),
+    ...(state.sourceAgentRole === undefined && identity.sourceAgentRole !== undefined ? { sourceAgentRole: identity.sourceAgentRole } : {}),
+    ...(state.resultPath === undefined && identity.resultPath !== undefined ? { resultPath: identity.resultPath } : {}),
+    ...(state.connectorId === undefined && identity.connectorId !== undefined ? { connectorId: identity.connectorId } : {}),
+    ...(state.principalId === undefined && identity.principalId !== undefined ? { principalId: identity.principalId } : {}),
+    ...(state.conversationKey === undefined && identity.conversationKey !== undefined ? { conversationKey: identity.conversationKey } : {}),
+  }
+}
+
+function clearTerminalEnvelope(state: TaskFoldState): TaskFoldState {
+  if (state.terminalEnvelope === undefined) return state
+  const { terminalEnvelope: _terminalEnvelope, ...rest } = state
+  return rest
+}
+
+/** True for delegated Worker subtasks, which are hidden by default. */
+export function isWorkerTaskIdentity(identity: {
+  readonly parentTaskId?: string
+  readonly sourceAgentRole?: 'coordinator' | 'worker'
+}): boolean {
+  return identity.parentTaskId !== undefined || identity.sourceAgentRole === 'worker'
+}
+
 function statusOfOutcome(outcome: GatewayTaskFailureOutcome): TaskFoldStatus {
   if (outcome === 'cancelled' || outcome === 'interrupted' || outcome === 'needs_attention') return outcome
   return 'failed'
 }
 
-function failureOutcome(event: Extract<GatewayTaskEvent, { type: 'task.failed' }>): GatewayTaskFailureOutcome {
+function failureOutcome(event: Extract<SheTaskEvent, { type: 'task.failed' }>): GatewayTaskFailureOutcome {
   return event.outcome ?? 'failed'
 }
 
-function isTerminalFailure(event: Extract<GatewayTaskEvent, { type: 'task.failed' }>): boolean {
+function isTerminalFailure(event: Extract<SheTaskEvent, { type: 'task.failed' }>): boolean {
   return event.terminal ?? failureOutcome(event) !== 'needs_attention'
+}
+
+function terminalStatusOfFold(status: TaskFoldStatus): TaskTerminalStatus {
+  switch (status) {
+    case 'completed': return 'succeeded'
+    case 'failed': return 'failed'
+    case 'cancelled': return 'cancelled'
+    case 'interrupted': return 'interrupted'
+    case 'needs_attention': return 'needs_attention'
+    default: return 'succeeded'
+  }
+}
+
+function resolvedSequence(event: SheTaskEvent, state: TaskFoldState): number | undefined {
+  return positiveSequence((event as { readonly seq?: unknown }).seq)
+    ?? state.seq
+    ?? taskSeqFromRef(state.taskRef)
+}
+
+function terminalEnvelopeFor(
+  event: SheTaskEvent,
+  state: TaskFoldState,
+  status: TaskTerminalStatus,
+  summary: string | undefined,
+): TaskTerminalEnvelope {
+  const incoming = (event as { readonly terminalEnvelope?: unknown }).terminalEnvelope
+  if (isTaskTerminalEnvelope(incoming)) return incoming
+  const seq = resolvedSequence(event, state)
+  const title = eventTaskTitle(event) ?? state.title
+  return buildTaskTerminalEnvelope({
+    taskId: state.taskId,
+    status,
+    ...(title === undefined ? {} : { title }),
+    ...(seq === undefined ? {} : { seq }),
+    ...(state.parentTaskId === undefined ? {} : { parentTaskId: state.parentTaskId }),
+    ...(state.rootTaskId === undefined ? {} : { rootTaskId: state.rootTaskId }),
+    ...(state.sourceAgentId === undefined ? {} : { sourceAgentId: state.sourceAgentId }),
+    ...(state.sourceAgentRole === undefined ? {} : { sourceAgentRole: state.sourceAgentRole }),
+    ...(state.resultPath === undefined ? {} : { resultPath: state.resultPath }),
+    ...(summary === undefined ? {} : { summary }),
+  })
 }
 
 function artifactIsFinal(artifact: GatewayArtifactRef): boolean {
@@ -176,14 +328,15 @@ function unsentFinalArtifacts(state: TaskFoldState): readonly TaskFoldFinalArtif
 }
 
 function emptyState(
-  event: GatewayTaskEvent,
+  event: SheTaskEvent,
   target: RenderTarget,
   now: number,
 ): TaskFoldState {
+  const identity = identityOf(event)
   return {
     schema: 1,
     taskId: event.taskId,
-    topicId: event.topicId,
+    ...identity,
     target,
     status: 'accepted',
     acceptedAt: event.emittedAt,
@@ -206,7 +359,7 @@ function emptyState(
  */
 export function reduceTaskFold(
   previous: TaskFoldState | undefined,
-  event: GatewayTaskEvent,
+  event: SheTaskEvent,
   target: RenderTarget,
   options: ReduceTaskFoldOptions = {},
 ): TaskFoldResult {
@@ -219,13 +372,13 @@ export function reduceTaskFold(
   }
   const state = previous ?? emptyState(event, target, now)
   const seenEventIds = [...state.seenEventIds, event.eventId].slice(-MAX_SEEN_EVENT_IDS)
-  const base = {
-    ...state,
+  const base = clearTerminalEnvelope({
+    ...mergeIdentity(state, event),
     target: state.target ?? target,
     updatedAt: now,
     lastSequence: event.sequence,
     seenEventIds,
-  }
+  })
 
   if (event.type === 'approval.requested' || event.type === 'approval.resolved' || event.type === 'interaction.requested') {
     return {
@@ -378,11 +531,13 @@ export function reduceTaskFold(
   if (event.type === 'task.completed') {
     const summary = textOf(event.summary)
     const finalText = base.text.trim() === '' ? (summary === '' ? undefined : summary) : base.text
+    const terminalEnvelope = terminalEnvelopeFor(event, base, 'succeeded', summary === '' ? undefined : summary)
     return {
       changed: true,
       state: {
         ...base,
         status: 'completed',
+        terminalEnvelope,
         ...(summary === '' ? {} : { summary }),
         history: appendHistory(base.history, {
           kind: 'summary',
@@ -407,11 +562,13 @@ export function reduceTaskFold(
     }
     const status = statusOfOutcome(outcome)
     const shouldSendFinalText = terminal && !base.finalTextSent && base.text.trim() !== ''
+    const terminalEnvelope = terminalEnvelopeFor(event, base, terminalStatusOfFold(status), base.summary)
     return {
       changed: true,
       state: {
         ...base,
         status,
+        terminalEnvelope,
         latestError: error,
         history: appendHistory(base.history, {
           kind: 'summary',
@@ -489,7 +646,7 @@ export class FileTaskFoldStore implements TaskFoldStore {
 /** Public, card-safe projection of one folded task. */
 export function taskFoldView(state: TaskFoldState): {
   readonly taskId: string
-  readonly topicId: string
+  readonly topicId?: string
   readonly status: TaskFoldStatus
   readonly taskRef?: string
   readonly queuePosition?: number
@@ -502,10 +659,20 @@ export function taskFoldView(state: TaskFoldState): {
   readonly latestError?: TaskFoldState['latestError']
   readonly artifactCount: number
   readonly finalArtifactCount: number
+  readonly title?: string
+  readonly seq?: number
+  readonly parentTaskId?: string
+  readonly rootTaskId?: string
+  readonly sourceAgentId?: string
+  readonly sourceAgentRole?: 'coordinator' | 'worker'
+  readonly resultPath?: string
+  readonly connectorId?: string
+  readonly principalId?: string
+  readonly conversationKey?: string
 } {
   return {
     taskId: state.taskId,
-    topicId: state.topicId,
+    ...(state.topicId === undefined ? {} : { topicId: state.topicId }),
     status: state.status,
     ...(state.taskRef === undefined ? {} : { taskRef: state.taskRef }),
     ...(state.queuePosition === undefined ? {} : { queuePosition: state.queuePosition }),
@@ -518,6 +685,16 @@ export function taskFoldView(state: TaskFoldState): {
     ...(state.latestError === undefined ? {} : { latestError: state.latestError }),
     artifactCount: state.artifacts.length,
     finalArtifactCount: state.artifacts.filter(artifact => artifact.final).length,
+    ...(state.title === undefined ? {} : { title: state.title }),
+    ...(state.seq === undefined ? {} : { seq: state.seq }),
+    ...(state.parentTaskId === undefined ? {} : { parentTaskId: state.parentTaskId }),
+    ...(state.rootTaskId === undefined ? {} : { rootTaskId: state.rootTaskId }),
+    ...(state.sourceAgentId === undefined ? {} : { sourceAgentId: state.sourceAgentId }),
+    ...(state.sourceAgentRole === undefined ? {} : { sourceAgentRole: state.sourceAgentRole }),
+    ...(state.resultPath === undefined ? {} : { resultPath: state.resultPath }),
+    ...(state.connectorId === undefined ? {} : { connectorId: state.connectorId }),
+    ...(state.principalId === undefined ? {} : { principalId: state.principalId }),
+    ...(state.conversationKey === undefined ? {} : { conversationKey: state.conversationKey }),
   }
 }
 

@@ -13,6 +13,7 @@ import {
   type CardTemplate,
 } from '../../channel/index.js'
 import type { TaskProgressMode, TaskProgressView } from './task-fold.js'
+import { normalizeTaskTerminalTitle } from './task-terminal.js'
 
 function statusLabel(status: TaskProgressView['status']): string {
   switch (status) {
@@ -65,11 +66,26 @@ function elapsedText(view: TaskProgressView): string {
   return `${String(minutes)} 分 ${String(remainder)} 秒`
 }
 
+function taskNumberLabel(view: TaskProgressView): string {
+  if (view.seq !== undefined) return `#${String(view.seq)}`
+  if (view.taskRef !== undefined && view.taskRef !== '') return `#${view.taskRef}`
+  return `#${view.taskId.slice(-8)}`
+}
+
 function taskTitle(view: TaskProgressView): string {
-  const ref = view.taskRef === undefined || view.taskRef === ''
-    ? view.taskId.slice(-8)
-    : `#${view.taskRef}`
-  return `任务 ${ref} · ${statusLabel(view.status)}`
+  return `任务编号 ${taskNumberLabel(view)} · ${normalizeTaskTerminalTitle(view.title)} · ${statusLabel(view.status)}`
+}
+
+function identityLines(view: TaskProgressView): string[] {
+  return [
+    `**task：**\`${view.taskId}\``,
+    `**标题：**${normalizeTaskTerminalTitle(view.title)}`,
+    ...(view.seq === undefined ? [] : [`**任务编号：**#${String(view.seq)}`]),
+    ...(view.taskRef === undefined || view.taskRef === '' ? [] : [`**任务引用：**#${view.taskRef}`]),
+    ...(view.parentTaskId === undefined ? [] : [`**Parent：**\`${view.parentTaskId}\``]),
+    ...(view.rootTaskId === undefined ? [] : [`**Root：**\`${view.rootTaskId}\``]),
+    ...(view.resultPath === undefined || view.resultPath === '' ? [] : [`**Result path：**\`${view.resultPath}\``]),
+  ]
 }
 
 function historyText(view: TaskProgressView): string {
@@ -85,6 +101,7 @@ function historyText(view: TaskProgressView): string {
  */
 export function taskProgressCard(view: TaskProgressView, mode: Exclude<TaskProgressMode, 'verbose'>): object {
   const elements: object[] = []
+  elements.push(markdownElement(identityLines(view).join('\n')))
   const stage = terminalStatus(view.status) ? undefined : stageLabel(view.currentStage)
   const statusLine = [
     `**状态：**${statusLabel(view.status)}`,
@@ -124,7 +141,7 @@ export function taskProgressCard(view: TaskProgressView, mode: Exclude<TaskProgr
 export function taskProgressFallbackText(view: TaskProgressView): string {
   const stage = terminalStatus(view.status) ? undefined : stageLabel(view.currentStage)
   return [
-    `任务 ${view.taskRef === undefined ? view.taskId.slice(-8) : `#${view.taskRef}`}：${statusLabel(view.status)}`,
+    `任务编号 ${taskNumberLabel(view)} · task ${view.taskId} · ${normalizeTaskTerminalTitle(view.title)}：${statusLabel(view.status)}`,
     ...(view.queuePosition === undefined ? [] : [`排队 #${String(view.queuePosition)}`]),
     ...(stage === undefined ? [] : [`阶段：${stage}`]),
     `已耗时：${elapsedText(view)}`,

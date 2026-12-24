@@ -413,6 +413,10 @@ agent prompt；入站资源描述（`downloadCode`）仅写入 0600 spool 以支
 | 最终正文重复出现 | 多个 connector 实例或 TaskFoldState 被删除 | 确认同一 connectorId 只运行一个进程；保留 `FEISHU4DSH_TASK_STATE_DIR`，不要手工清空 |
 | final 文件重复发送 | TaskFoldState/artifact 幂等状态丢失 | 检查 `FEISHU4DSH_TASK_STATE_DIR` 是否可写、是否每次使用同一目录 |
 | `needs_attention` 后没有继续更新 | 任务已进入非终态但后续事件未到 | 检查 SHE 是否在同一 taskId 上发送了 clarification 后的 progress |
+| 消息串到其他飞书话题/窗口 | 0.30.0 之前按全局 `topicTargets[topicId]` 回退，后写窗口覆盖先写 | 升级 connector；日志出现 `ambiguous topic` 时说明同 topic 有多个窗口，connector 已 fail-closed 停止猜窗。核对事件 `connectorId`/`conversationKey` 与任务树 `parentTaskId/rootTaskId` |
+| PWA/后台任务消息出现在飞书窗口 | 旧版把 `topicId` 当路由键 | 0.30.0 起无 `connectorId` 的事件不做 topic 回退；若仍出现，检查是否配置了外部 connector 注入的同 `connectorId` 事件 |
+| Worker 子任务回复未单独出现 | 0.30.0 默认 `workerTaskDisplay=summary-only` | 设计行为：子任务只更新状态卡，正文/artifact 由根任务或 Coordinator 汇总；需显式开启 `workerTaskDisplay: 'visible'` 才带 `Worker: <id>` 单独发送 |
+| 终态消息没有任务头或标题显示 `未命名任务` | 上游事件缺 `title/seq/terminalEnvelope`，或运行旧 connector | 升级两侧；缺少 `title` 按规范回退 `未命名任务`，缺少 `seq` 显示 `#?`。检查 SHE 任务是否持久化了标题与 seq |
 | 未知 stage 导致任务中断 | 不应发生 | connector 必须原样显示未知 stage；若中断请报 bug |
 | `FEISHU4DSH_PROGRESS_MODE` 启动失败 | 配置值非法 | 只允许 `collapse` / `compact` / `verbose` |
 

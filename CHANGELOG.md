@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.30.0 (2026-12-24)
+
+**SHE 协同：A2 任务目标路由 + E1/E2 任务身份、终态信封与 Worker 子任务收口**
+
+- **SHE 协同核实**：核对 SHE `feat/phase1-p0-runtime-hardening` 的协议字段、任务身份持久化、
+  Gateway 事件映射、任务树授权、`task.report` 紧凑指针与 `conversationKey` 回执；契约一致后
+  将需求单与实现记录复制入仓。
+- **A2 目标路由（`src/integrations/she/runtime.ts`）**：
+  - `taskTargets` → `conversationTargets[connectorId, conversationKey]` → `parentTaskId/rootTaskId`
+    任务树继承 → 同 connector 唯一无冲突 `topicId` 兼容回退；
+  - `topicTargets` 改为多窗口集合，后写不覆盖先写；同 topic 多窗口 fail-closed 并报含
+    `eventId/taskId/topicId/parentTaskId/rootTaskId/conversationKey` 的诊断；
+  - `accepted=false` 回执不写映射；PWA/后台无 `connectorId` 事件不做 topic 回退；
+  - task 与 approval 共用解析器；事件先到缓冲，回执/父事件到达后 flush，重放去重；
+  - 新增 `targetForConversation(connectorId, conversationKey)` 与多窗口 topic 歧义诊断测试。
+- **E1 任务身份与终态信封**：
+  - `TaskFoldState` schema 1 加法保存 `title/seq/parentTaskId/rootTaskId/sourceAgentId/sourceAgentRole/resultPath/connectorId/principalId/conversationKey`，`topicId` 可选；旧状态文件兼容；
+  - `interaction.requested` / `approval.requested` 的 UI `title` 不覆盖任务标题；
+  - 终态正文优先使用 SHE `terminalEnvelope`，缺失时构造同格式信封：
+    `任务已完成 · 任务编号 #<seq> · task <taskId> · <title>`（失败/取消/中断/等待补充信息替换状态词）；
+  - header 幂等；同 taskId 的 `[task <id> · <title>]` 指针与 `result:` 路径原样保留不重复身份。
+- **E2 状态卡与 Worker 子任务**：
+  - 状态卡标题 `任务编号 #<seq|taskRef|后8位> · <title> · <状态词>`；正文展示完整 taskId、标题、
+    Parent/Root/Result path；状态卡更新失败 fallback 文本同口径；
+  - Worker 子任务默认 `summary-only`：仅更新状态卡，不发送 standalone 最终正文/最终 artifact；
+    显式 `workerTaskDisplay: 'visible'` 时加 `Worker: <sourceAgentId> · ` 归属；
+  - 终态正文 / final artifact / 同 `eventId` 重放保持持久化幂等；Feishu + DingTalk 共享受益。
+- **依赖说明**：SHE 工作树协议源码已含新字段但尚未发布新 packages release；本轮 `@she/protocol 0.1.3`
+  / `@she/client 0.1.5` pin 暂保持 `v0.1.5-packages.1`，runtime 结构化读取加法字段，
+  `task-terminal.ts` 在升级包后自动委托公开 helper；SHE 发包后再同步 lockfile/SHA/矩阵。
+- 验证：`tsc -b` ✓；Vitest **64 files / 662 tests** ✓。
+
 ## 0.29.0 (2026-12-21)
 
 **入站附件发布收口 + 钉钉入站文件/图片接入**

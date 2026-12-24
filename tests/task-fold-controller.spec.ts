@@ -10,6 +10,7 @@ import {
   type TaskFoldFinalArtifact,
 } from '../src/integrations/she/task-fold.js'
 import { TaskFoldController, type TaskFoldRenderer } from '../src/integrations/she/task-fold-controller.js'
+import { taskProgressFallbackText } from '../src/integrations/she/task-progress-card.js'
 
 const target: RenderTarget = { conversation: { id: 'chat-1', kind: 'dm' } }
 const events = GATEWAY_V1_FIXTURES.taskEvents
@@ -134,9 +135,10 @@ describe('task fold controller', () => {
     await controller.stop()
   })
 
-  it('falls back to one terminal status text when card updates keep failing', async () => {
+  it('falls back to one terminal status text with full identity when card updates keep failing', async () => {
     let statusAttempts = 0
     let fallbacks = 0
+    let fallbackView: TaskProgressView | undefined
     const controller = new TaskFoldController({
       store: new MemoryTaskFoldStore(),
       renderer: {
@@ -145,8 +147,9 @@ describe('task fold controller', () => {
           statusAttempts += 1
           throw new Error('patch failed')
         },
-        async renderFallbackStatus() {
+        async renderFallbackStatus(_target, view) {
           fallbacks += 1
+          fallbackView = view
         },
         async renderFinalText() {},
         async renderFinalArtifact() {},
@@ -156,10 +159,12 @@ describe('task fold controller', () => {
       throttleMs: 100_000,
       maxStatusAttempts: 1,
     })
-    await controller.accept(events[0]!, target)
-    await controller.accept(completedEvent!, target)
+    await controller.accept({ ...events[0]!, title: '迁移脚本', seq: 7 } as typeof events[number], target)
+    await controller.accept({ ...completedEvent!, title: '迁移脚本', seq: 7 } as typeof events[number], target)
     expect(statusAttempts).toBe(2)
     expect(fallbacks).toBe(1)
+    expect(fallbackView).toMatchObject({ taskId: 'task-fixture-1', title: '迁移脚本', seq: 7, status: 'completed' })
+    expect(taskProgressFallbackText(fallbackView!)).toContain('任务编号 #7 · task task-fixture-1 · 迁移脚本：已完成')
     await controller.stop()
   })
 })

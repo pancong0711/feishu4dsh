@@ -50,6 +50,7 @@ function renderPort() {
     cards: [] as object[],
     cardUpdates: [] as { messageId: string; card: object }[],
     files: [] as string[],
+    fileCaptions: [] as string[],
     cardSeq: 0,
   }
   const port: FeishuRenderPort = {
@@ -62,8 +63,9 @@ function renderPort() {
     updateCard: async (messageId, cardObject) => {
       state.cardUpdates.push({ messageId, card: cardObject })
     },
-    sendFile: async (_target, artifact) => {
+    sendFile: async (_target, artifact, _bytes, caption) => {
       state.files.push(artifact.fileName)
+      state.fileCaptions.push(caption ?? '')
       return { messageId: `file-${String(state.files.length)}` }
     },
   }
@@ -139,10 +141,13 @@ describe('SHE task progress folding runtime', () => {
       conversation: { id: 'c1', kind: 'dm' },
       rawCommand: '/task',
     })
-    await waitFor(() => output.state.files.length === 1 && output.state.texts.includes('The final answer is streamed through agent.delta(text).'))
+    await waitFor(() => output.state.files.length === 1
+      && output.state.texts.some(text => text.startsWith('任务已完成 · 任务编号 #? · task task-fixture-1 · 未命名任务\n')))
     expect(output.state.cards).toHaveLength(1)
     expect(output.state.cardUpdates.length).toBeGreaterThan(0)
-    expect(output.state.texts.filter(text => text === 'The final answer is streamed through agent.delta(text).')).toHaveLength(1)
+    const finalTexts = output.state.texts.filter(text => text.startsWith('任务已完成 · '))
+    expect(finalTexts).toHaveLength(1)
+    expect(finalTexts[0]).toContain('The final answer is streamed through agent.delta(text).')
     expect(output.state.files).toEqual(['report-fixture-1.md'])
     await runtime.stop()
   })
@@ -175,6 +180,302 @@ describe('SHE task progress folding runtime', () => {
     await waitFor(() => output.state.cards.length >= 2)
     const serialized = JSON.stringify(output.state.cards)
     expect(serialized).toContain('Allow a network request from worker-1')
+    await runtime.stop()
+  })
+})
+
+describe('SHE task terminal envelope and Worker visibility (E1/E2)', () => {
+  function taskEventWith(base: Record<string, unknown>, extra: Record<string, unknown>): GatewayServerEvent {
+    return { type: 'task', event: { ...base, ...extra } as never }
+  }
+
+  function terminalEvents(overrides: {
+    readonly title?: string
+    readonly seq?: number
+    readonly parentTaskId?: string
+    readonly rootTaskId?: string
+    readonly sourceAgentId?: string
+    readonly sourceAgentRole?: 'coordinator' | 'worker'
+    readonly completed?: Record<string, unknown>
+  } = {}): GatewayServerEvent[] {
+    const identity = {
+      ...(overrides.title === undefined ? {} : { title: overrides.title }),
+      ...(overrides.seq === undefined ? {} : { seq: overrides.seq }),
+      ...(overrides.parentTaskId === undefined ? {} : { parentTaskId: overrides.parentTaskId }),
+      ...(overrides.rootTaskId === undefined ? {} : { rootTaskId: overrides.rootTaskId }),
+      ...(overrides.sourceAgentId === undefined ? {} : { sourceAgentId: overrides.sourceAgentId }),
+      ...(overrides.sourceAgentRole === undefined ? {} : { sourceAgentRole: overrides.sourceAgentRole }),
+    }
+    return [
+      taskEventWith(GATEWAY_V1_FIXTURES.taskEvents[0]!, { ...identity, eventId: 'evt-accepted-identity', sequence: 1 }),
+      taskEventWith(GATEWAY_V1_FIXTURES.taskEvents[2]!, { ...identity, eventId: 'evt-delta-identity', sequence: 2 }),
+      taskEventWith(GATEWAY_V1_FIXTURES.completedEvent, {
+        ...identity,
+        eventId: 'evt-completed-identity',
+        sequence: 3,
+        ...(overrides.completed ?? {}),
+      }),
+    ]
+  }
+
+  it('renders the canonical completed header, complete taskId card and misses title fallback', async () => {
+    const output = renderPort()
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port: output.port }),
+      createClient: async () => fakeClient(terminalEvents({ title: '迁移脚本', seq: 7 })),
+      progressMode: 'collapse',
+      taskFoldStore: new MemoryTaskFoldStore(),
+      taskFoldThrottleMs: 0,
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: 'req-terminal', actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    const expectedHeader = '任务已完成 · 任务编号 #7 · task task-fixture-1 · 迁移脚本'
+    await waitFor(() => output.state.texts.some(text => text.startsWith(`${expectedHeader}\n`)))
+    const finalTexts = output.state.texts.filter(text => text.startsWith('任务已完成 · '))
+    expect(finalTexts).toHaveLength(1)
+    expect(finalTexts[0]).toBe(`${expectedHeader}\nThe final answer is streamed through agent.delta(text).`)
+    const cardJson = JSON.stringify(output.state.cards)
+    expect(cardJson).toContain('任务编号 #7 · 迁移脚本 ·')
+    expect(cardJson).toContain("**task：**`task-fixture-1`")
+    await runtime.stop()
+  })
+
+  it('prefers the host terminalEnvelope and never duplicates an existing canonical header', async () => {
+    const envelope = {
+      taskId: 'task-fixture-1',
+      status: 'succeeded',
+      statusLabel: '任务已完成',
+      headline: '任务已完成 · 任务编号 #42 · task task-fixture-1 · 宿主信封标题',
+      title: '宿主信封标题',
+      seq: 42,
+    }
+    const output = renderPort()
+    const events = [
+      taskEventWith(GATEWAY_V1_FIXTURES.taskEvents[0]!, { title: '迁移脚本', seq: 7, eventId: 'e1', sequence: 1 }),
+      {
+        type: 'task',
+        event: {
+          ...GATEWAY_V1_FIXTURES.taskEvents[2]!,
+          eventId: 'e2',
+          sequence: 2,
+          text: `${envelope.headline}\n正文内容`,
+        },
+      } as GatewayServerEvent,
+      {
+        type: 'task',
+        event: {
+          ...GATEWAY_V1_FIXTURES.completedEvent,
+          eventId: 'e3',
+          sequence: 3,
+          terminalEnvelope: envelope,
+        },
+      } as GatewayServerEvent,
+    ]
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port: output.port }),
+      createClient: async () => fakeClient(events),
+      progressMode: 'collapse',
+      taskFoldStore: new MemoryTaskFoldStore(),
+      taskFoldThrottleMs: 0,
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: 'req-envelope', actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    await waitFor(() => output.state.texts.some(text => text.includes('宿主信封标题')))
+    const finalTexts = output.state.texts.filter(text => text.includes('宿主信封标题'))
+    expect(finalTexts).toHaveLength(1)
+    expect(finalTexts[0]).toBe(`${envelope.headline}\n正文内容`)
+    expect(finalTexts[0]!.split(envelope.headline).length - 1).toBe(1)
+    await runtime.stop()
+  })
+
+  it.each([
+    ['failed', '任务失败', 'failed', true],
+    ['cancelled', '任务已取消', 'cancelled', true],
+    ['interrupted', '任务已中断', 'interrupted', true],
+  ] as const)('renders %s terminal status with the canonical status word', async (outcome, statusWord, fixtureOutcome, terminal) => {
+    const output = renderPort()
+    const events = terminalEvents({ title: '迁移脚本', seq: 7 }).slice(0, 2)
+    events.push(taskEventWith(GATEWAY_V1_FIXTURES.failedEvent, {
+      title: '迁移脚本',
+      seq: 7,
+      eventId: `evt-${outcome}`,
+      sequence: 3,
+      outcome: fixtureOutcome,
+      terminal,
+    }))
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port: output.port }),
+      createClient: async () => fakeClient(events),
+      progressMode: 'collapse',
+      taskFoldStore: new MemoryTaskFoldStore(),
+      taskFoldThrottleMs: 0,
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: `req-${outcome}`, actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    const expected = `${statusWord} · 任务编号 #7 · task task-fixture-1 · 迁移脚本`
+    await waitFor(() => output.state.texts.some(text => text.startsWith(`${expected}\n`)))
+    expect(output.state.texts.filter(text => text.startsWith(`${statusWord} · `))).toHaveLength(1)
+    await runtime.stop()
+  })
+
+  it('shows needs_attention in the status card without sending a terminal reply', async () => {
+    const output = renderPort()
+    const events = terminalEvents({ title: '迁移脚本', seq: 7 }).slice(0, 2)
+    events.push(taskEventWith(GATEWAY_V1_FIXTURES.failedEvent, {
+      title: '迁移脚本',
+      seq: 7,
+      eventId: 'evt-needs-attention',
+      sequence: 3,
+      outcome: 'needs_attention',
+      terminal: false,
+      error: { code: 'internal', message: '请补充目标目录', retryable: true },
+    }))
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port: output.port }),
+      createClient: async () => fakeClient(events),
+      progressMode: 'collapse',
+      taskFoldStore: new MemoryTaskFoldStore(),
+      taskFoldThrottleMs: 0,
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: 'req-attention', actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    await waitFor(() => JSON.stringify({ cards: output.state.cards, updates: output.state.cardUpdates }).includes('等待补充信息'))
+    expect(output.state.texts.some(text => text.startsWith('任务等待补充信息 · '))).toBe(false)
+    await runtime.stop()
+  })
+
+  it('suppresses Worker standalone final text and artifacts by default while updating its status card', async () => {
+    const output = renderPort()
+    const events = terminalEvents({
+      title: '迁移脚本',
+      seq: 7,
+      parentTaskId: 'task-root-1',
+      rootTaskId: 'task-root-1',
+      sourceAgentId: 'worker-1',
+      sourceAgentRole: 'worker',
+    })
+    events.splice(2, 0, taskEventWith(GATEWAY_V1_FIXTURES.artifactEvent, {
+      title: '迁移脚本',
+      seq: 7,
+      parentTaskId: 'task-root-1',
+      rootTaskId: 'task-root-1',
+      sourceAgentId: 'worker-1',
+      sourceAgentRole: 'worker',
+      eventId: 'evt-worker-artifact',
+      sequence: 3,
+    }))
+    events[3] = { ...events[3]!, event: { ...(events[3] as { event: object }).event, sequence: 4 } } as GatewayServerEvent
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port: output.port, artifactReader: async () => ({ bytes: Buffer.from('data') }) }),
+      createClient: async () => fakeClient(events),
+      progressMode: 'collapse',
+      taskFoldStore: new MemoryTaskFoldStore(),
+      taskFoldThrottleMs: 0,
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: 'req-worker-hidden', actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    await waitFor(() => JSON.stringify(output.state.cards).includes('task-fixture-1'))
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(output.state.texts.some(text => text.startsWith('任务已完成 · '))).toBe(false)
+    expect(output.state.files).toHaveLength(0)
+    const cardJson = JSON.stringify(output.state.cards)
+    expect(cardJson).toContain("**task：**`task-fixture-1`")
+    await runtime.stop()
+  })
+
+  it('shows Worker attribution when workerTaskDisplay is explicitly visible', async () => {
+    const output = renderPort()
+    const events = terminalEvents({
+      title: '迁移脚本',
+      seq: 7,
+      parentTaskId: 'task-root-1',
+      rootTaskId: 'task-root-1',
+      sourceAgentId: 'worker-1',
+      sourceAgentRole: 'worker',
+    })
+    events.splice(2, 0, taskEventWith(GATEWAY_V1_FIXTURES.artifactEvent, {
+      title: '迁移脚本',
+      seq: 7,
+      parentTaskId: 'task-root-1',
+      rootTaskId: 'task-root-1',
+      sourceAgentId: 'worker-1',
+      sourceAgentRole: 'worker',
+      eventId: 'evt-worker-visual-artifact',
+      sequence: 3,
+    }))
+    events[3] = { ...events[3]!, event: { ...(events[3] as { event: object }).event, sequence: 4 } } as GatewayServerEvent
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port: output.port, artifactReader: async () => ({ bytes: Buffer.from('data') }) }),
+      createClient: async () => fakeClient(events),
+      progressMode: 'collapse',
+      workerTaskDisplay: 'visible',
+      taskFoldStore: new MemoryTaskFoldStore(),
+      taskFoldThrottleMs: 0,
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: 'req-worker-visible', actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    const expected = 'Worker: worker-1 · 任务已完成 · 任务编号 #7 · task task-fixture-1 · 迁移脚本'
+    await waitFor(() => output.state.texts.some(text => text.startsWith(expected)))
+    await waitFor(() => output.state.files.length === 1)
+    expect(output.state.texts.filter(text => text.startsWith(expected)).length).toBeGreaterThanOrEqual(1)
+    expect(output.state.fileCaptions[0]).toContain('Worker: worker-1 · ')
+    await runtime.stop()
+  })
+
+  it('preserves a compact task.report pointer without stacking a second identity', async () => {
+    const report = [
+      '[task task-fixture-1 · 迁移脚本]',
+      'status: completed',
+      'result: /shared/worker-1/projects/ws-1/tasks/task-fixture-1/result.md',
+    ].join('\n')
+    const output = renderPort()
+    const events = [
+      taskEventWith(GATEWAY_V1_FIXTURES.taskEvents[0]!, { title: '迁移脚本', seq: 7, eventId: 'e-report-1', sequence: 1 }),
+      taskEventWith(GATEWAY_V1_FIXTURES.taskEvents[2]!, { title: '迁移脚本', seq: 7, eventId: 'e-report-2', sequence: 2, text: report }),
+      taskEventWith(GATEWAY_V1_FIXTURES.completedEvent, { title: '迁移脚本', seq: 7, eventId: 'e-report-3', sequence: 3 }),
+    ]
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port: output.port }),
+      createClient: async () => fakeClient(events),
+      progressMode: 'collapse',
+      taskFoldStore: new MemoryTaskFoldStore(),
+      taskFoldThrottleMs: 0,
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: 'req-report', actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    await waitFor(() => output.state.texts.some(text => text.includes('result: /shared/worker-1')))
+    const finalText = output.state.texts.find(text => text.includes('result: /shared/worker-1'))!
+    expect(finalText).toBe(report)
+    expect(finalText.match(/\[task /g)).toHaveLength(1)
+    expect(finalText).toContain('result: /shared/worker-1/projects/ws-1/tasks/task-fixture-1/result.md')
     await runtime.stop()
   })
 })

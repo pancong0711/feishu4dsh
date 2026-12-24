@@ -248,7 +248,8 @@ feishu4dsh-gateway
 
 | feishu4dsh | @she/protocol | @she/client | gateway protocol | 备注 |
 |---|---|---|---|---|
-| 0.29.0 | 0.1.3 | 0.1.5 | `gateway.v1` | SHE `v0.1.5-packages.1`；飞书 + 钉钉入站附件上传（`/v1/attachments`）；真实 `@she/client.uploadAttachment` 门禁 |
+| 0.30.0 | 0.1.3 | 0.1.5 | `gateway.v1` | 当前；任务目标路由/任务树继承、终态信封与状态卡身份、Worker 默认只更新状态卡；可读新控制面加法字段（SHE 新 packages 发布前 pin 不变） |
+| 0.29.0 | 0.1.3 | 0.1.5 | `gateway.v1` | 已取代；SHE `v0.1.5-packages.1`；飞书 + 钉钉入站附件上传（`/v1/attachments`）；真实 `@she/client.uploadAttachment` 门禁 |
 | 0.26.x | 0.1.2 | 0.1.3 | `gateway.v1` | SHE `v0.1.3-packages.1` 正式 tarball；事件流不再继承 30s HTTP timeout；task event fixtures、artifact kind/final、task.failed outcome |
 | 0.25.x | 0.1.2 | 0.1.2 | `gateway.v1` | task event fixtures、artifact kind/final、task.failed outcome |
 | 0.23.x–0.24.x | 0.1.1 | 0.1.2 | `gateway.v1` | SHE `v0.1.1-packages.1` tarball；原生 `client.message()` 与 `GatewayMessageResult` |
@@ -380,6 +381,18 @@ DingTalk 同样复用 SHE 任务折叠核心，但文本能力不支持消息更
 - `DINGTALK4DSH_PROGRESS_MODE=verbose` 保留逐事件调试行为。
 
 
+### SHE 事件目标路由与终态展示（0.30.0）
+
+- 目标解析顺序：`taskTargets[taskId]` → `conversationTargets[connectorId, conversationKey]`
+  → `parentTaskId/rootTaskId` 任务树继承 → 同 connector 唯一无冲突的 `topicId` 兼容回退；
+- 同一 topic 对应多个窗口时 fail-closed，不猜测、不静默发到最后写入的窗口；
+  无法路由的缓冲事件在 TTL/满时输出含事件身份的诊断；
+- 无 `connectorId` 的 PWA/后台任务事件不回退到平台窗口；`accepted=false` 回执不写映射；
+- 终态正文使用 SHE 任务身份与 terminal envelope（缺失时同格式降级）：
+  `任务已完成 · 任务编号 #<seq> · task <taskId> · <title>`，失败/取消/中断/等待补充信息替换状态词；
+- 状态卡标题/正文含序号或回退引用、标题与完整 taskId；Worker 子任务默认只更新状态卡，
+  不发送 standalone 最终正文/artifact；显式开启可见时才发送并带 `Worker: <id>` 归属。
+
 ### 任务进度折叠（Feishu SHE 模式）
 
 SHE 任务事件按 `taskId` 聚合；同一任务只创建一张状态卡。
@@ -390,6 +403,7 @@ SHE 任务事件按 `taskId` 聚合；同一任务只创建一张状态卡。
 - 历史过程放入 `collapsible_panel`，默认折叠，最多保留
   `FEISHU4DSH_PROGRESS_HISTORY_LIMIT` 条；
 - `agent.delta(channel=text)` 聚合为最终正文，不在运行中逐 delta 发消息；
+- 终态正文首行使用统一任务身份 header，状态卡显示完整 taskId 与标题；
 - `task.completed` 收口同一张卡；`task.failed.outcome` 映射
   failed/cancelled/interrupted/needs_attention；
 - `needs_attention` 不是终态，后续 clarification progress 会继续更新同一张卡；

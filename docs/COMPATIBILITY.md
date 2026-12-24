@@ -1,6 +1,6 @@
 # feishu4dsh / SHE 兼容矩阵
 
-> 更新：2026-12-21 ｜ 当前连接器版本：`0.29.0`
+> 更新：2026-12-24 ｜ 当前连接器版本：`0.30.0`
 > 机器可读声明：[`compatibility.json`](../compatibility.json)
 
 ## 1. 发布与依赖固定
@@ -19,6 +19,12 @@ companion 版本号绑定。连接器只通过公开的 `@she/protocol`、`@she/
 `package.json` 与 `pnpm-lock.yaml` 均固定到上述不可变 tarball；发布快照同时提供
 `compatibility.json` 与 `SHA256SUMS-feishu4dsh-<version>.txt`。
 
+> 2026-12-24：SHE 控制面代码已增加任务身份字段、`terminalEnvelope` 与
+> `GatewayMessageResult.conversationKey`，但尚未发布新的 packages release。
+> `0.30.0` 暂沿用 `v0.1.5-packages.1` pin，并在 runtime 内以结构化读取 + 同格式
+> fallback 兼容这些加法 wire 字段；`src/integrations/she/task-terminal.ts` 在升级
+> tarball 后会自动委托 `@she/protocol` 公开 helper。SHE 发包后再同步本表 / lockfile。
+
 发布包必须由 `scripts/pack-connector-release.sh` 生成：先 `tsc -b` 产出 `lib/`，再
 `npm pack`；`SHA256SUMS` 只允许写 tarball basename，禁止写入宿主
 临时绝对路径。
@@ -27,7 +33,8 @@ companion 版本号绑定。连接器只通过公开的 `@she/protocol`、`@she/
 
 | feishu4dsh | `@she/client` | `@she/protocol` | gateway protocol | SHE packages release | 状态 / 能力 |
 |---|---|---|---|---|---|
-| `0.29.0` | `0.1.5` | `0.1.3` | `gateway.v1` | `v0.1.5-packages.1` | 当前；飞书 + 钉钉入站附件上传（`/v1/attachments`）；dsh 双代适配 |
+| `0.30.0` | `0.1.5` | `0.1.3` | `gateway.v1` | `v0.1.5-packages.1` | 当前；任务目标路由/任务树继承、终态信封与状态卡完整身份、Worker 子任务默认抑制；兼容新控制面加法字段（发新 packages 后升级 pin） |
+| `0.29.0` | `0.1.5` | `0.1.3` | `gateway.v1` | `v0.1.5-packages.1` | 已取代；飞书 + 钉钉入站附件上传（`/v1/attachments`）；dsh 双代适配 |
 | `0.28.1` | `0.1.4` | `0.1.3` | `gateway.v1` | `v0.1.4-packages.1` | 已取代；无真实 `@she/client.uploadAttachment`，入站附件在运行时明确报不支持 |
 | `0.28.0` | `0.1.4` | `0.1.3` | `gateway.v1` | `v0.1.4-packages.1` | 已取代；dsh `0.2.1-rc.2` 与 `0.3.0-rc.2` 双代适配（§7） |
 | `0.27.3` | `0.1.4` | `0.1.3` | `gateway.v1` | `v0.1.4-packages.1` | 已取代；包含 `lib/` 的发布包，checksum 仅使用 basename |
@@ -45,6 +52,11 @@ companion 版本号绑定。连接器只通过公开的 `@she/protocol`、`@she/
   - `POST /v1/attachments?fileName=<name>&mediaType=<type>`，body 为原始字节；
   - 返回服务端签发的 `AttachmentRef`，连接器放入 `GatewayMessageEvent.attachments` /
     `GatewayCommandInvocation.attachments`；
+- 任务事件加法字段（SHE 控制面 2026-12-24 起）：
+  - `title/seq/parentTaskId/rootTaskId/resultPath/sourceAgentId/sourceAgentRole`；
+  - `task.completed` / `task.failed` 的 `terminalEnvelope`；
+  - `GatewayMessageResult.conversationKey`（principal-scoped Origin）；
+  - `topicId` 为可选标签，仅用于唯一无冲突的兼容回退；connector 对缺失字段向后兼容；
 - 顶层 `type: "approval"` 事件：
   - `approval.requested`
   - `approval.evaluated`
@@ -99,10 +111,23 @@ SHE 侧本轮变更（sandbox 内 dsh `0.2.2-rc.5 → 0.3.0-rc.2`、下线 `dsh-
 | 顶层 `type=approval` 事件 + resolve/cancel | 待联调 | actor 断言 `feishu:<open_id>` HMAC-SHA256 |
 | DingTalk 分支同契约回归 | 待联调 | 可选 |
 
+### 5.2 A2/E1/E2 协同（2026-12-24）
+
+上游需求与实施记录保存在内部工作单中（不进入发布快照）；以下为对接公开口与验收结果。
+
+| 检查项 | 结果 | 依据 |
+|---|---|---|
+| SHE 侧协议/事件字段与 helper | ✅ 已核实 | `packages/protocol/src/gateway.ts`、`task-terminal.ts`；control-plane 映射与任务树授权 |
+| 目标路由 A2 | ✅ 已实现 | `taskTargets → conversationTargets → 任务树 → 唯一无冲突 topic 回退`；多窗口/无 connectorId PWA fail-closed + 诊断 |
+| 任务身份/终态 E1 | ✅ 已实现 | `TaskFoldState` schema-1 加法字段；`terminalEnvelope` 优先 + 同格式 fallback；状态卡/fallback 含完整 taskId |
+| Worker 子任务 E2 | ✅ 已实现 | 默认 `summary-only` 抑制 standalone 正文/artifact；显式 visible 时带 `Worker:` 归属；事件/artifact 幂等 |
+| 跨平台回归 | ✅ 通过 | Feishu + DingTalk 共享 runtime/task-fold；64 files / 662 tests |
+| 新 packages pin | ⏳ 待 SHE 发布 | 当前 pin 为 `v0.1.5-packages.1`；connector 已兼容加法字段，发包后升级 URL/SHA 与矩阵 |
+
 ## 6. 验证边界
 
 - `tsc -b`：通过；
-- Vitest：**57 files / 579 tests**（0.27.3 发布基线为 552；R58–R81 累计新增 26 条 0.3 契约、流式、模型与门禁回归）；
+- Vitest：**64 files / 662 tests**（0.30.0；含 A2 目标路由、E1/E2 终态渲染、任务身份与跨平台回归）；
 - **boot 级门禁**：`bash scripts/boot-smoke.sh`（用已安装宿主自身的 `composeEntries` 复现真实组合，断言无抛错的代际表达式、无可挂载的 `list_agents` 行、`not found` 类告警 ≤1）；已并入 `publish-snapshot.sh check`。
 - approval 专项使用 SHE 公开 approval fixtures 与真实 UDS HMAC header 兼容回归；
 - 真实 Feishu App + SHE control plane + agent runtime 联调仍需在两侧发布环境中执行；

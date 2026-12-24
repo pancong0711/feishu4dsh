@@ -2,8 +2,8 @@
   "schema": 1,
   "connector": {
     "name": "feishu4dsh",
-    "version": "0.29.0",
-    "releaseTag": "connector-v0.29.0",
+    "version": "0.30.0",
+    "releaseTag": "connector-v0.30.0",
     "gatewayProtocol": "gateway.v1",
     "node": "^22.19.0 || >=24.0.0"
   },
@@ -35,16 +35,43 @@
     ],
     "approvalStream": "gateway.v1 top-level type=approval events",
     "actorAssertion": "HMAC-SHA256 canonical payload, actor id feishu:<open_id>",
-    "attachmentUpload": "POST /v1/attachments (raw bytes, server-issued AttachmentRef)"
+    "attachmentUpload": "POST /v1/attachments (raw bytes, server-issued AttachmentRef)",
+    "additiveTaskIdentity": {
+      "status": "connector-tolerant; SHE packages release pending",
+      "fields": [
+        "title",
+        "seq",
+        "parentTaskId",
+        "rootTaskId",
+        "resultPath",
+        "sourceAgentId",
+        "sourceAgentRole",
+        "conversationKey",
+        "terminalEnvelope"
+      ],
+      "notes": "Current published @she/protocol tarball remains compatible at runtime; connector reads additive fields structurally and delegates to canonical protocol helpers automatically once the upgraded package is pinned."
+    }
   },
   "matrix": [
+    {
+      "connector": "0.30.0",
+      "sheClient": "0.1.5",
+      "sheProtocol": "0.1.3",
+      "gatewayProtocol": "gateway.v1",
+      "shePackagesRelease": "v0.1.5-packages.1",
+      "status": "current",
+      "packaging": "lib-included; basename-only-checksums",
+      "dshHosts": "0.2.1-rc.2 and 0.3.0-rc.2 (boot-smoke gated)",
+      "taskRouting": "taskTargets -> conversationTargets -> task-tree -> unique conflict-free topic fallback",
+      "terminalRendering": "host TaskTerminalEnvelope compatible; full taskId cards; Worker summary-only by default"
+    },
     {
       "connector": "0.29.0",
       "sheClient": "0.1.5",
       "sheProtocol": "0.1.3",
       "gatewayProtocol": "gateway.v1",
       "shePackagesRelease": "v0.1.5-packages.1",
-      "status": "current",
+      "status": "superseded",
       "packaging": "lib-included; basename-only-checksums",
       "dshHosts": "0.2.1-rc.2 and 0.3.0-rc.2 (boot-smoke gated)",
       "inboundAttachments": "Feishu + DingTalk (shared pipeline; /v1/attachments upload)"
