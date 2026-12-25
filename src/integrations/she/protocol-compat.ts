@@ -1,10 +1,10 @@
 /**
  * Wire-shape helpers for additive SHE protocol fields.
  *
- * The current public `@she/protocol` tarball predates a few optional fields
- * already emitted by the SHE control plane. These guards read those fields
- * structurally so the connector stays compatible in both directions without
- * importing SHE internals or duplicating business state.
+ * The pinned `@she/protocol` 0.1.4 package types these optional fields, but
+ * runtime payloads are untrusted and older optional-package installations may
+ * still be present. These guards validate/read the wire fields structurally
+ * without importing SHE internals or duplicating business state.
  * @module feishu4dsh/integrations/she/protocol-compat
  */
 

@@ -116,11 +116,11 @@ feishu4dsh-gateway
 - 普通文本 → SHE `GatewayMessageEvent`，直接进入 SHE；
 - SHE 顶层 `approval` 事件 → 飞书权限/任务执行审批卡；按钮只提交 canonical once option，
   点击后按真实 `feishu:<open_id>` actor 调用 resolve/cancel（配置 HMAC 密钥时签名）；
-- 0.30.0：dsh `0.2.1-rc.2` / `0.3.0-rc.2` 双代适配；依赖 SHE 正式 packages `v0.1.5-packages.1`
-  （`@she/protocol 0.1.3` / `@she/client 0.1.5`），`@she/client 0.1.5` 提供真实 `uploadAttachment`；
+- 0.30.1：dsh `0.2.1-rc.2` / `0.3.0-rc.2` 双代适配；依赖 SHE 正式 packages `v0.1.6-packages.1`
+  （`@she/protocol 0.1.4` / `@she/client 0.1.6`），任务身份与 `TaskTerminalEnvelope` helper 由公开协议提供；
 - 任务目标路由优先 `taskTargets → conversationTargets`，再沿 `parentTaskId/rootTaskId` 继承；
   `topicId` 只作唯一无冲突时的兼容回退，同 topic 多窗口或 PWA/后台事件不会被猜窗发送；
-- 终态正文/状态卡消费 SHE 任务身份与 `TaskTerminalEnvelope`（缺失时同格式降级）；
+- 终态正文/状态卡消费 SHE 任务身份与 `TaskTerminalEnvelope`（0.30.1 起委托 pinned `@she/protocol` helper，缺失时同格式降级）；
   Worker 子任务默认 `summary-only`，不把子任务原文当无归属回复发到用户窗口；详见 `docs/CONFIG.md`；
 - 以 `/` 开头的输入 → 原文作为 `GatewayCommandInvocation` 透传，具体命令由 SHE 定义；
 - 不再使用 `/she` 作为入口；

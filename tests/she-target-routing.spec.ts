@@ -539,4 +539,331 @@ describe('SHE target routing (A2)', () => {
     expect(output.state.cards.every(item => item.target.conversation.id === 'chat-current:thread-current')).toBe(true)
     await runtime.stop()
   })
+
+  it('routes an approval event by SHE Task Origin conversationKey before any child task event', async () => {
+    const queue = new EventQueue()
+    const { runtime, output } = await startRuntime({
+      queue,
+      message: async message => message.conversation.id.startsWith('chat-a')
+        ? {
+            accepted: true,
+            requestId: message.requestId,
+            taskId: 'task-root-a',
+            topicId: 'topic-shared',
+            conversationKey: 'origin-conv-a',
+          }
+        : {
+            accepted: true,
+            requestId: message.requestId,
+            taskId: 'task-root-b',
+            topicId: 'topic-shared',
+            conversationKey: 'origin-conv-b',
+          },
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u1', chatId: 'chat-a', chatType: 'group', threadId: 'thread-a', messageId: 'm-a',
+      connectorId: 'feishu-owner', text: 'root A',
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u1', chatId: 'chat-b', chatType: 'group', threadId: 'thread-b', messageId: 'm-b',
+      connectorId: 'feishu-owner', text: 'root B',
+    })
+
+    // Worker child event arrives before any child task event and has no
+    // parentTaskId. SHE's immutable Task Origin conversationKey is enough.
+    queue.push({
+      type: 'approval',
+      event: approvalEvent(permissionApproval, {
+        type: 'approval.requested',
+        eventId: 'approval-child-origin-only',
+        sequence: 4,
+        taskId: 'task-child-origin',
+        topicId: 'topic-shared',
+        connectorId: 'feishu-owner',
+        principalId: 'u1',
+        conversationKey: 'origin-conv-a',
+      }),
+    })
+    await waitFor(() => output.state.cards.some(item => JSON.stringify(item.card).includes('Allow a network request')))
+    const approvalCard = output.state.cards.find(item =>
+      JSON.stringify(item.card).includes('Allow a network request'))
+    expect(approvalCard?.target.conversation.id).toBe('chat-a:thread-a')
+    expect(runtime.targetForTask('task-child-origin')?.conversation.id).toBe('chat-a:thread-a')
+    expect(output.state.cards.every(item => item.target.conversation.id !== 'chat-b:thread-b')).toBe(true)
+    await runtime.stop()
+  })
+
+  it('fails closed when an existing task target conflicts with the authoritative origin conversationKey', async () => {
+    const queue = new EventQueue()
+    const errors: unknown[] = []
+    const { runtime, output } = await startRuntime({
+      queue,
+      errors,
+      message: async message => message.conversation.id.startsWith('chat-a')
+        ? {
+            accepted: true,
+            requestId: message.requestId,
+            taskId: 'task-root-a',
+            topicId: 'topic-shared',
+            conversationKey: 'origin-conv-a',
+          }
+        : {
+            accepted: true,
+            requestId: message.requestId,
+            taskId: 'task-root-b',
+            topicId: 'topic-shared',
+            conversationKey: 'origin-conv-b',
+          },
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u1', chatId: 'chat-a', chatType: 'group', threadId: 'thread-a', messageId: 'm-a',
+      connectorId: 'feishu-owner', text: 'root A',
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u1', chatId: 'chat-b', chatType: 'group', threadId: 'thread-b', messageId: 'm-b',
+      connectorId: 'feishu-owner', text: 'root B',
+    })
+
+    queue.push(taskEvent({
+      type: 'task.accepted',
+      eventId: 'event-child-conflict-accepted',
+      sequence: 2,
+      taskId: 'task-child-conflict',
+      parentTaskId: 'task-root-a',
+      rootTaskId: 'task-root-a',
+      connectorId: 'feishu-owner',
+      taskRef: '2',
+      queuePosition: 1,
+    }))
+    await waitFor(() => runtime.targetForTask('task-child-conflict')?.conversation.id === 'chat-a:thread-a')
+    const cardsBefore = output.state.cards.length
+    const textsBefore = output.state.texts.length
+
+    queue.push(taskEvent({
+      type: 'task.completed',
+      eventId: 'event-child-conflict-final',
+      sequence: 5,
+      taskId: 'task-child-conflict',
+      parentTaskId: 'task-root-a',
+      rootTaskId: 'task-root-a',
+      topicId: 'topic-shared',
+      connectorId: 'feishu-owner',
+      principalId: 'u1',
+      conversationKey: 'origin-conv-b',
+      title: '冲突任务',
+      seq: 5,
+      summary: 'must not be delivered',
+    }))
+    await waitFor(() => errors.some(error => String(error).includes('conflicting exact task target')))
+    expect(runtime.targetForTask('task-child-conflict')?.conversation.id).toBe('chat-a:thread-a')
+    expect(output.state.cards.length).toBe(cardsBefore)
+    expect(output.state.texts.slice(textsBefore).filter(item => item.text.includes('冲突任务'))).toHaveLength(0)
+    expect(errors.map(error => String(error)).some(message =>
+      message.includes('eventId=event-child-conflict-final')
+      && message.includes('conversationKey=origin-conv-b')
+      && message.includes('connectorId=feishu-owner')
+      && message.includes('principalId=u1'))).toBe(true)
+    await runtime.stop()
+  })
+
+  it('matches a unique conversationKey when connectorId is absent without topic fallback', async () => {
+    const queue = new EventQueue()
+    const { runtime, output } = await startRuntime({
+      queue,
+      message: async message => ({
+        accepted: true,
+        requestId: message.requestId,
+        taskId: 'task-root-unique',
+        topicId: 'topic-shared',
+        conversationKey: 'unique-conv-key',
+      }),
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u1', chatId: 'chat-a', chatType: 'group', threadId: 'thread-a', messageId: 'm-a',
+      connectorId: 'feishu-owner', text: 'A',
+    })
+    queue.push(taskEvent({
+      type: 'task.progress',
+      eventId: 'event-unique-conversation',
+      sequence: 2,
+      taskId: 'task-conv-only',
+      topicId: 'topic-shared',
+      connectorId: undefined,
+      conversationKey: 'unique-conv-key',
+      stage: 'running',
+    }))
+    await waitFor(() => runtime.targetForTask('task-conv-only')?.conversation.id === 'chat-a:thread-a')
+    expect(output.state.cards.every(item => item.target.conversation.id === 'chat-a:thread-a')).toBe(true)
+    await runtime.stop()
+  })
+
+  it('fails closed when a connectorless conversationKey matches multiple windows', async () => {
+    const queue = new EventQueue()
+    const errors: unknown[] = []
+    const { runtime, output } = await startRuntime({
+      queue,
+      errors,
+      message: async message => ({
+        accepted: true,
+        requestId: message.requestId,
+        taskId: message.conversation.id.startsWith('chat-a') ? 'task-root-a' : 'task-root-b',
+        topicId: 'topic-shared',
+        conversationKey: 'shared-conv-key',
+      }),
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u1', chatId: 'chat-a', chatType: 'group', threadId: 'thread-a', messageId: 'm-a',
+      connectorId: 'feishu-a', text: 'A',
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u2', chatId: 'chat-b', chatType: 'group', threadId: 'thread-b', messageId: 'm-b',
+      connectorId: 'feishu-b', text: 'B',
+    })
+
+    queue.push(taskEvent({
+      type: 'task.progress',
+      eventId: 'event-ambiguous-conversation',
+      sequence: 2,
+      taskId: 'task-ambiguous-conversation',
+      topicId: 'topic-shared',
+      connectorId: undefined,
+      principalId: 'u1',
+      conversationKey: 'shared-conv-key',
+      stage: 'running',
+    }))
+    await waitFor(() => errors.some(error => String(error).includes('multiple Feishu RenderTargets for conversationKey')))
+    expect(runtime.targetForTask('task-ambiguous-conversation')).toBeUndefined()
+    expect(output.state.cards).toHaveLength(0)
+    expect(errors.map(error => String(error)).some(message =>
+      message.includes('eventId=event-ambiguous-conversation')
+      && message.includes('principalId=u1')
+      && message.includes('conversationKey=shared-conv-key'))).toBe(true)
+    await runtime.stop()
+  })
+
+  it('fails closed with origin diagnostics when an approval has an ambiguous topic and no conversationKey', async () => {
+    const queue = new EventQueue()
+    const errors: unknown[] = []
+    const { runtime, output } = await startRuntime({
+      queue,
+      errors,
+      message: async message => ({
+        accepted: true,
+        requestId: message.requestId,
+        taskId: message.conversation.id.startsWith('chat-a') ? 'task-root-a' : 'task-root-b',
+        topicId: 'topic-shared',
+      }),
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u1', chatId: 'chat-a', chatType: 'group', threadId: 'thread-a', messageId: 'm-a',
+      connectorId: 'feishu-owner', text: 'A',
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u1', chatId: 'chat-b', chatType: 'group', threadId: 'thread-b', messageId: 'm-b',
+      connectorId: 'feishu-owner', text: 'B',
+    })
+
+    queue.push({
+      type: 'approval',
+      event: approvalEvent(permissionApproval, {
+        type: 'approval.requested',
+        eventId: 'approval-ambiguous-topic',
+        sequence: 3,
+        taskId: 'task-approval-unknown',
+        topicId: 'topic-shared',
+        connectorId: 'feishu-owner',
+        principalId: 'u1',
+      }),
+    })
+    await waitFor(() => errors.some(error => String(error).includes('ambiguous topic topic-shared')))
+    expect(output.state.cards).toHaveLength(0)
+    expect(runtime.targetForTask('task-approval-unknown')).toBeUndefined()
+    expect(errors.map(error => String(error)).some(message =>
+      message.includes('SHE approval event cannot use ambiguous topic topic-shared')
+      && message.includes('eventId=approval-ambiguous-topic')
+      && message.includes('taskId=task-approval-unknown')
+      && message.includes('connectorId=feishu-owner')
+      && message.includes('principalId=u1')
+      && message.includes('conversationKey=-'))).toBe(true)
+    await runtime.stop()
+  })
+
+  it('routes an artifact-first Worker event through Task Origin and keeps it summary-only', async () => {
+    const queue = new EventQueue()
+    const { runtime, output } = await startRuntime({
+      queue,
+      message: async message => message.conversation.id.startsWith('chat-a')
+        ? {
+            accepted: true,
+            requestId: message.requestId,
+            taskId: 'task-root-a',
+            topicId: 'topic-shared',
+            conversationKey: 'origin-conv-a',
+          }
+        : {
+            accepted: true,
+            requestId: message.requestId,
+            taskId: 'task-root-b',
+            topicId: 'topic-shared',
+            conversationKey: 'origin-conv-b',
+          },
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u1', chatId: 'chat-a', chatType: 'group', threadId: 'thread-a', messageId: 'm-a',
+      connectorId: 'feishu-owner', text: 'root A',
+    })
+    await runtime.handleFeishuMessage({
+      senderId: 'u1', chatId: 'chat-b', chatType: 'group', threadId: 'thread-b', messageId: 'm-b',
+      connectorId: 'feishu-owner', text: 'root B',
+    })
+
+    // SHE now stamps task identity and Task Origin onto artifact.created events.
+    // This artifact is the first event seen for the Worker child; it must both
+    // correlate to the creating window and seed the Worker identity that keeps
+    // later terminal text/artifacts suppressed in summary-only mode.
+    queue.push(taskEvent({
+      type: 'artifact.created',
+      eventId: 'event-worker-artifact-first',
+      sequence: 4,
+      taskId: 'task-child-artifact-first',
+      parentTaskId: 'task-root-a',
+      rootTaskId: 'task-root-a',
+      topicId: 'topic-shared',
+      connectorId: 'feishu-owner',
+      principalId: 'u1',
+      conversationKey: 'origin-conv-a',
+      title: '产物任务',
+      seq: 8,
+      sourceAgentId: 'worker-artifact-first',
+      sourceAgentRole: 'worker',
+      artifact: {
+        id: 'artifact-worker-first',
+        taskId: 'task-child-artifact-first',
+        kind: 'output',
+        fileName: 'worker-output.txt',
+        bytes: 4,
+        final: true,
+      },
+    }))
+    await waitFor(() => runtime.targetForTask('task-child-artifact-first')?.conversation.id === 'chat-a:thread-a')
+    await waitFor(() => output.state.cards.some(item => JSON.stringify(item.card).includes('task-child-artifact-first')))
+    expect(output.state.cards.every(item => item.target.conversation.id === 'chat-a:thread-a')).toBe(true)
+    expect(output.state.cards.some(item => JSON.stringify(item.card).includes('产物任务'))).toBe(true)
+
+    // Deliberately omit Worker identity from the terminal event: suppression
+    // must remain in force because the artifact event already seeded it.
+    queue.push(taskEvent({
+      type: 'task.completed',
+      eventId: 'event-worker-artifact-first-complete',
+      sequence: 5,
+      taskId: 'task-child-artifact-first',
+      summary: 'done',
+    }))
+    await waitFor(() => output.state.updates.some(item => JSON.stringify(item.card).includes('已完成')))
+    expect(output.state.files).toHaveLength(0)
+    expect(output.state.texts.some(item => item.text.startsWith('任务已完成 · '))).toBe(false)
+    expect(output.state.cards.every(item => item.target.conversation.id === 'chat-a:thread-a')).toBe(true)
+    expect(output.state.cards.some(item => item.target.conversation.id === 'chat-b:thread-b')).toBe(false)
+    await runtime.stop()
+  })
 })

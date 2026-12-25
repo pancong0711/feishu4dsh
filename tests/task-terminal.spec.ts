@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import * as sheProtocol from '@she/protocol'
 import {
   buildTaskTerminalEnvelope,
   composeTaskTerminalText,
@@ -57,5 +58,33 @@ describe('task terminal envelope compatibility', () => {
       .toBe(`Worker: worker-1 · ${envelope.headline}\n${body}`)
     expect(composeTaskTerminalText(envelope, `${envelope.headline}\n${body}`, { workerAgentId: 'worker-1' }))
       .toBe(`Worker: worker-1 · ${envelope.headline}\n${body}`)
+  })
+
+  it('delegates to the pinned @she/protocol canonical task-terminal helpers', () => {
+    expect(typeof sheProtocol.buildTaskTerminalEnvelope).toBe('function')
+    expect(typeof sheProtocol.normalizeTaskTerminalTitle).toBe('function')
+    expect(typeof sheProtocol.taskTerminalMessageText).toBe('function')
+    expect(typeof sheProtocol.taskTerminalStatusLabel).toBe('function')
+
+    const input = {
+      taskId: 'task-canonical-1',
+      status: 'succeeded' as const,
+      title: '  迁移\n脚本  ',
+      seq: 12,
+      parentTaskId: 'task-root',
+      sourceAgentId: 'worker-1',
+      sourceAgentRole: 'worker' as const,
+    }
+    const canonical = sheProtocol.buildTaskTerminalEnvelope(input)
+    expect(buildTaskTerminalEnvelope(input)).toEqual(canonical)
+    expect(taskTerminalMessageText(canonical, '正文')).toBe(
+      sheProtocol.taskTerminalMessageText(canonical, '正文'),
+    )
+    expect(normalizeTaskTerminalTitle('  迁移\n脚本  ')).toBe(
+      sheProtocol.normalizeTaskTerminalTitle('  迁移\n脚本  '),
+    )
+    expect(taskTerminalStatusLabel('needs_attention')).toBe(
+      sheProtocol.taskTerminalStatusLabel('needs_attention'),
+    )
   })
 })

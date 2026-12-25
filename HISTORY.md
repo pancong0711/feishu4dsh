@@ -17,6 +17,7 @@
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
+| 0.30.1 | 2026-12-25 | **SHE packages v0.1.6 收口**：`@she/protocol 0.1.4` / `@she/client 0.1.6`（`v0.1.6-packages.1`）pin 与 lockfile 升级，启用 canonical TaskTerminalEnvelope helper；合入 Task Origin 冲突 fail-closed、artifact 身份/Origin 与 artifact-first Worker 回归；64 files / 673 tests |
 | 0.30.0 | 2026-12-24 | **SHE 协同 A2/E1/E2**：事件目标路由（`taskTargets → conversationTargets → 任务树 → 唯一无冲突 topic`，多窗口 fail-closed）、任务身份/终态信封、状态卡完整 taskId、Worker 子任务默认 summary-only 与显式归属；新增 3 个测试文件，64 files / 662 tests |
 | 0.29.0 | 2026-12-21 | **入站附件发布收口 + 钉钉入站媒体**：`@she/client 0.1.5` / `@she/protocol 0.1.3`（v0.1.5-packages.1）真实包上传门禁；DingTalk file/picture/audio/video/richText 回调归一化、`messageFiles/download`（robotCode + host allowlist + 流式限额）、spool resources、SHE 共享上传管线、DSH `downloadResource`、`file.inbound`/`image.inbound` capability 与配置；61 files / 632 tests |
 | 0.28.1 | 2026-12-15 | **dsh 0.3 真机修复（R81）**：撤掉补丁层 `!!js` 代际门（cordis 4.2 context 代理使插件无法发布、真机每启动报 `disabled expression failed` + `1 entry did not activate`），`list_agents` 回到单条静态同名 disable（行为同 v0.27.3）；`publishDshVersion` 静默容错；新增 `scripts/boot-smoke.sh` 并并入发布门禁；57 files / 579 tests |

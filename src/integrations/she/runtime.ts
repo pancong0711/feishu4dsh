@@ -90,6 +90,7 @@ import {
 import {
   connectorIdOf,
   conversationKeyOf,
+  optionalSequence,
   optionalString,
 } from './protocol-compat.js'
 
@@ -256,6 +257,7 @@ interface SheTargetContext {
   readonly rootTaskId?: string
   readonly topicId?: string
   readonly connectorId?: string
+  readonly principalId?: string
   readonly conversationKey?: string
 }
 
@@ -269,9 +271,15 @@ interface TaskTreeLink {
   readonly rootTaskId?: string
 }
 
+type TargetResolutionIssue =
+  | 'ambiguous_topic'
+  | 'ambiguous_conversation'
+  | 'route_conflict'
+  | 'unmapped'
+
 interface TargetResolution {
   readonly target?: RenderTarget
-  readonly issue?: 'ambiguous_topic' | 'unmapped'
+  readonly issue?: TargetResolutionIssue
 }
 
 interface PendingTaskEvent {
@@ -297,6 +305,7 @@ function taskTargetContext(event: SheTaskEvent): SheTargetContext {
     ...(optionalString(record.rootTaskId) === undefined ? {} : { rootTaskId: optionalString(record.rootTaskId) }),
     ...(optionalString(record.topicId) === undefined ? {} : { topicId: optionalString(record.topicId) }),
     ...(optionalString(record.connectorId) === undefined ? {} : { connectorId: optionalString(record.connectorId) }),
+    ...(optionalString(record.principalId) === undefined ? {} : { principalId: optionalString(record.principalId) }),
     ...(conversationKeyOf(event) === undefined ? {} : { conversationKey: conversationKeyOf(event) }),
   }
 }
@@ -308,6 +317,7 @@ function approvalTargetContext(event: SheGatewayApprovalEvent): SheTargetContext
     ...(taskId === undefined ? {} : { taskId }),
     ...(topicId === undefined ? {} : { topicId }),
     ...(optionalString(event.connectorId) === undefined ? {} : { connectorId: optionalString(event.connectorId) }),
+    ...(optionalString(event.principalId) === undefined ? {} : { principalId: optionalString(event.principalId) }),
     ...(conversationKeyOf(event) === undefined ? {} : { conversationKey: conversationKeyOf(event) }),
   }
 }
@@ -320,6 +330,8 @@ function taskDiagnostic(event: SheTaskEvent): string {
     `topicId=${context.topicId ?? '-'}`,
     `parentTaskId=${context.parentTaskId ?? '-'}`,
     `rootTaskId=${context.rootTaskId ?? '-'}`,
+    `connectorId=${context.connectorId ?? '-'}`,
+    `principalId=${context.principalId ?? '-'}`,
     `conversationKey=${context.conversationKey ?? '-'}`,
   ].join(' ')
 }
@@ -331,6 +343,8 @@ function approvalDiagnostic(event: SheGatewayApprovalEvent): string {
     `approvalId=${event.approvalId}`,
     `taskId=${context.taskId ?? '-'}`,
     `topicId=${context.topicId ?? '-'}`,
+    `connectorId=${context.connectorId ?? '-'}`,
+    `principalId=${context.principalId ?? '-'}`,
     `conversationKey=${context.conversationKey ?? '-'}`,
   ].join(' ')
 }
@@ -343,6 +357,55 @@ function terminalStatusOfState(status: TaskFoldState['status']): TaskTerminalSta
     case 'interrupted': return 'interrupted'
     case 'needs_attention': return 'needs_attention'
     default: return 'succeeded'
+  }
+}
+
+function taskTerminalEnvelopeForEvent(event: SheTaskEvent): TaskTerminalEnvelope {
+  const record = event as unknown as Record<string, unknown>
+  const incoming = record.terminalEnvelope
+  if (isTaskTerminalEnvelope(incoming)) return incoming
+  const status: TaskTerminalStatus = event.type === 'task.failed'
+    ? event.outcome === 'cancelled'
+      ? 'cancelled'
+      : event.outcome === 'interrupted'
+        ? 'interrupted'
+        : event.outcome === 'needs_attention'
+          ? 'needs_attention'
+          : 'failed'
+    : 'succeeded'
+  const title = optionalString(record.title)
+  const seq = optionalSequence(record.seq)
+  const parentTaskId = optionalString(record.parentTaskId)
+  const rootTaskId = optionalString(record.rootTaskId)
+  const sourceAgentId = optionalString(record.sourceAgentId)
+  const sourceAgentRole = record.sourceAgentRole === 'coordinator' || record.sourceAgentRole === 'worker'
+    ? record.sourceAgentRole
+    : undefined
+  const resultPath = optionalString(record.resultPath)
+  const summary = optionalString(record.summary)
+  return buildTaskTerminalEnvelope({
+    taskId: event.taskId,
+    status,
+    ...(title === undefined ? {} : { title }),
+    ...(seq === undefined ? {} : { seq }),
+    ...(parentTaskId === undefined ? {} : { parentTaskId }),
+    ...(rootTaskId === undefined ? {} : { rootTaskId }),
+    ...(sourceAgentId === undefined ? {} : { sourceAgentId }),
+    ...(sourceAgentRole === undefined ? {} : { sourceAgentRole }),
+    ...(resultPath === undefined ? {} : { resultPath }),
+    ...(summary === undefined ? {} : { summary }),
+  })
+}
+
+function workerEventIdentity(event: SheTaskEvent): {
+  readonly worker: boolean
+  readonly sourceAgentId?: string
+} {
+  const record = event as unknown as Record<string, unknown>
+  const sourceAgentId = optionalString(record.sourceAgentId)
+  return {
+    worker: optionalString(record.parentTaskId) !== undefined || record.sourceAgentRole === 'worker',
+    ...(sourceAgentId === undefined ? {} : { sourceAgentId }),
   }
 }
 
@@ -821,11 +884,7 @@ export class SheIntegrationRuntime {
     const context = approvalTargetContext(event)
     const resolution = this.resolveTarget(context)
     if (resolution.target === undefined) {
-      if (resolution.issue === 'ambiguous_topic') {
-        this.options.onError?.(new Error(
-          `SHE approval event cannot use ambiguous topic ${context.topicId ?? '-'}: multiple Feishu RenderTargets share this topic; refusing to guess (${approvalDiagnostic(event)})`,
-        ))
-      }
+      this.reportResolutionIssue('approval', event, resolution.issue)
       this.bufferApprovalEvent(event)
       return
     }
@@ -1114,23 +1173,61 @@ export class SheIntegrationRuntime {
   }
 
   /**
+   * Resolve an explicit conversationKey. With a connectorId the key must
+   * match exactly. Without one, only a single stored conversationKey match is
+   * accepted; duplicates fail closed instead of guessing across connectors.
+   */
+  private conversationTargetFor(context: SheTargetContext): {
+    readonly target?: RenderTarget
+    readonly ambiguous?: boolean
+  } {
+    if (context.conversationKey === undefined) return {}
+    if (context.connectorId !== undefined) {
+      const exact = this.conversationTargets.get(
+        conversationTargetKey(context.connectorId, context.conversationKey),
+      )
+      return exact === undefined ? {} : { target: exact }
+    }
+    const suffix = `\u0000${context.conversationKey}`
+    let matched: RenderTarget | undefined
+    let count = 0
+    for (const [key, target] of this.conversationTargets) {
+      if (!key.endsWith(suffix)) continue
+      count += 1
+      if (matched === undefined) matched = target
+    }
+    if (count === 1 && matched !== undefined) return { target: matched }
+    return count > 1 ? { ambiguous: true } : {}
+  }
+
+  /**
    * Strict target resolution order:
    * exact taskId -> conversationKey -> task-tree inheritance -> unique,
    * conflict-free topic compatibility fallback. Topic fallback requires an
    * event connectorId that matches a registered window; PWA/background events
    * without connector identity never fall back to a Feishu window.
+   *
+   * A cheap local cache must never override immutable Task Origin: when the
+   * exact taskTargets entry and the origin conversationKey point at different
+   * windows, resolution fails closed with a diagnostic instead of guessing.
    */
   private resolveTarget(context: SheTargetContext): TargetResolution {
+    const conversation = this.conversationTargetFor(context)
     if (context.taskId !== undefined) {
       const exact = this.taskTargets.get(context.taskId)
-      if (exact !== undefined) return { target: exact }
+      if (exact !== undefined) {
+        // Task Origin is immutable. A stale taskTargets cache must never
+        // silently override a different origin conversationKey, and a
+        // conflicting mapping must fail closed instead of picking a window.
+        if (conversation.target !== undefined
+          && conversation.target.conversation.id !== exact.conversation.id) {
+          return { issue: 'route_conflict' }
+        }
+        return { target: exact }
+      }
     }
-    if (context.conversationKey !== undefined) {
-      const correlated = this.conversationTargets.get(
-        conversationTargetKey(context.connectorId, context.conversationKey),
-      )
-      if (correlated !== undefined) return { target: correlated }
-    }
+    if (conversation.ambiguous === true) return { issue: 'ambiguous_conversation' }
+    if (conversation.target !== undefined) return { target: conversation.target }
 
     const queue: string[] = []
     const visited = new Set<string>()
@@ -1202,6 +1299,33 @@ export class SheIntegrationRuntime {
     }
   }
 
+  private reportResolutionIssue(
+    kind: 'task' | 'approval',
+    event: SheTaskEvent | SheGatewayApprovalEvent,
+    issue: TargetResolutionIssue | undefined,
+  ): void {
+    if (issue === undefined || issue === 'unmapped') return
+    const task = kind === 'task' ? event as SheTaskEvent : undefined
+    const approval = kind === 'approval' ? event as SheGatewayApprovalEvent : undefined
+    const context = task !== undefined ? taskTargetContext(task) : approvalTargetContext(approval!)
+    const diagnostic = task !== undefined ? taskDiagnostic(task) : approvalDiagnostic(approval!)
+    if (issue === 'ambiguous_topic') {
+      this.options.onError?.(new Error(
+        `SHE ${kind} event cannot use ambiguous topic ${context.topicId ?? '-'}: multiple Feishu RenderTargets share this topic; refusing to guess (${diagnostic})`,
+      ))
+      return
+    }
+    if (issue === 'ambiguous_conversation') {
+      this.options.onError?.(new Error(
+        `SHE ${kind} event has multiple Feishu RenderTargets for conversationKey; refusing to guess (${diagnostic})`,
+      ))
+      return
+    }
+    this.options.onError?.(new Error(
+      `SHE ${kind} event has conflicting exact task target and task-origin conversationKey; refusing to guess (${diagnostic})`,
+    ))
+  }
+
   /** Resolve a target now, or buffer the event until a safe mapping arrives. */
   private async handleTaskEvent(event: GatewayTaskEvent): Promise<void> {
     const taskEvent = event as unknown as SheTaskEvent
@@ -1209,11 +1333,7 @@ export class SheIntegrationRuntime {
     const context = taskTargetContext(taskEvent)
     const resolution = this.resolveTarget(context)
     if (resolution.target === undefined) {
-      if (resolution.issue === 'ambiguous_topic') {
-        this.options.onError?.(new Error(
-          `SHE task event cannot use ambiguous topic ${context.topicId ?? '-'}: multiple Feishu RenderTargets share this topic; refusing to guess (${taskDiagnostic(taskEvent)})`,
-        ))
-      }
+      this.reportResolutionIssue('task', taskEvent, resolution.issue)
       this.bufferTaskEvent(taskEvent)
       return
     }
@@ -1236,17 +1356,51 @@ export class SheIntegrationRuntime {
     await this.renderVerboseTaskEventForTarget(event, target)
   }
 
-  /** Render one task event once a target is known (legacy verbose mode). */
+  /**
+   * Render one task event once a target is known (legacy verbose mode).
+   *
+   * Verbose mode keeps per-event debug output, but terminal wording and the
+   * Worker summary-only policy still follow the same contract as folded mode:
+   * Worker final text/artifacts are suppressed by default and, when visible,
+   * carry explicit Worker attribution.
+   */
   private async renderVerboseTaskEventForTarget(event: SheTaskEvent, target: RenderTarget): Promise<void> {
-    if (event.type === 'artifact.created' && !this.deliveredArtifacts.has(event.artifact.id)) {
-      await this.renderAndRemember(target, {
-        kind: 'file',
-        renderId: `task:${event.eventId}:artifact`,
-        sequence: event.sequence,
-        artifact: event.artifact,
-        caption: event.artifact.fileName,
-        approval: 'channel-policy',
-      })
+    const worker = workerEventIdentity(event)
+    if (event.type === 'artifact.created') {
+      if (!(worker.worker && this.workerTaskDisplay !== 'visible')
+        && !this.deliveredArtifacts.has(event.artifact.id)) {
+        const baseCaption = event.artifact.fileName
+        await this.renderAndRemember(target, {
+          kind: 'file',
+          renderId: `task:${event.eventId}:artifact`,
+          sequence: event.sequence,
+          artifact: event.artifact,
+          caption: worker.worker
+            ? `Worker: ${worker.sourceAgentId ?? 'worker'} · ${baseCaption}`
+            : baseCaption,
+          approval: 'channel-policy',
+        })
+      }
+    } else if (event.type === 'task.completed' || event.type === 'task.failed') {
+      if (!(worker.worker && this.workerTaskDisplay !== 'visible')) {
+        const envelope = taskTerminalEnvelopeForEvent(event)
+        const record = event as unknown as Record<string, unknown>
+        const rawBody = event.type === 'task.completed'
+          ? optionalString(record.summary)
+          : event.error.message
+        const text = composeTaskTerminalText(
+          envelope,
+          rawBody,
+          worker.worker ? { workerAgentId: worker.sourceAgentId ?? 'worker' } : {},
+        )
+        await this.renderAndRemember(target, {
+          kind: 'text',
+          renderId: `task:${event.eventId}:final`,
+          sequence: event.sequence,
+          format: 'markdown',
+          text,
+        })
+      }
     } else {
       const intent = renderTaskEvent(event as unknown as GatewayTaskEvent)
       if (intent !== undefined) await this.renderAndRemember(target, intent)

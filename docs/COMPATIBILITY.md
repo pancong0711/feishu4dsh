@@ -1,6 +1,6 @@
 # feishu4dsh / SHE 兼容矩阵
 
-> 更新：2026-12-24 ｜ 当前连接器版本：`0.30.0`
+> 更新：2026-12-25 ｜ 当前连接器版本：`0.30.1`
 > 机器可读声明：[`compatibility.json`](../compatibility.json)
 
 ## 1. 发布与依赖固定
@@ -13,17 +13,16 @@ companion 版本号绑定。连接器只通过公开的 `@she/protocol`、`@she/
 
 | package | version | source pin | SHA-256 |
 |---|---|---|---|
-| `@she/protocol` | `0.1.3` | SHE `v0.1.5-packages.1` GitHub Release tarball | `34a4130c71b01708085907a53db5e548c2305933310aaf27c28723b1ea57418e` |
-| `@she/client` | `0.1.5` | SHE `v0.1.5-packages.1` GitHub Release tarball | `97cb01b2d0b1311f7d585b0ab60296ebca65978b020f747b0397af2f3e94298b` |
+| `@she/protocol` | `0.1.4` | SHE `v0.1.6-packages.1` GitHub Release tarball | `6456df3b787dca58f83e7aaec8d03913ea7944615cfcee4dcde72fe87bcd6f40` |
+| `@she/client` | `0.1.6` | SHE `v0.1.6-packages.1` GitHub Release tarball | `ece643b6367fb1ed06f02cc218854ff1ef4e5b54eedd5a6aaeb56c4720e51cec` |
 
-`package.json` 与 `pnpm-lock.yaml` 均固定到上述不可变 tarball；发布快照同时提供
-`compatibility.json` 与 `SHA256SUMS-feishu4dsh-<version>.txt`。
+`package.json`、`pnpm-workspace.yaml` overrides 与 `pnpm-lock.yaml` 均固定到上述不可变
+tarball；发布快照同时提供 `compatibility.json` 与 `SHA256SUMS-feishu4dsh-<version>.txt`。
 
-> 2026-12-24：SHE 控制面代码已增加任务身份字段、`terminalEnvelope` 与
-> `GatewayMessageResult.conversationKey`，但尚未发布新的 packages release。
-> `0.30.0` 暂沿用 `v0.1.5-packages.1` pin，并在 runtime 内以结构化读取 + 同格式
-> fallback 兼容这些加法 wire 字段；`src/integrations/she/task-terminal.ts` 在升级
-> tarball 后会自动委托 `@she/protocol` 公开 helper。SHE 发包后再同步本表 / lockfile。
+> 2026-12-25：SHE 已发布 `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`，
+> 同批 dev release `0.8.64-dev.1`）。`0.30.1` 完成 pin/lockfile/兼容矩阵升级；任务身份字段、
+> `GatewayMessageResult.conversationKey` 与 `TaskTerminalEnvelope` helper 现由 pinned 协议直接
+> 提供，`src/integrations/she/task-terminal.ts` 委托公开 helper 并保留同格式 fallback 兼容旧包混装。
 
 发布包必须由 `scripts/pack-connector-release.sh` 生成：先 `tsc -b` 产出 `lib/`，再
 `npm pack`；`SHA256SUMS` 只允许写 tarball basename，禁止写入宿主
@@ -33,7 +32,8 @@ companion 版本号绑定。连接器只通过公开的 `@she/protocol`、`@she/
 
 | feishu4dsh | `@she/client` | `@she/protocol` | gateway protocol | SHE packages release | 状态 / 能力 |
 |---|---|---|---|---|---|
-| `0.30.0` | `0.1.5` | `0.1.3` | `gateway.v1` | `v0.1.5-packages.1` | 当前；任务目标路由/任务树继承、终态信封与状态卡完整身份、Worker 子任务默认抑制；兼容新控制面加法字段（发新 packages 后升级 pin） |
+| `0.30.1` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 当前；SHE packages pin 升级、canonical `TaskTerminalEnvelope` helper、Task Origin 冲突 fail-closed、artifact 身份/Origin 与 artifact-first Worker 回归 |
+| `0.30.0` | `0.1.5` | `0.1.3` | `gateway.v1` | `v0.1.5-packages.1` | 已取代；任务目标路由/任务树继承、终态信封与状态卡完整身份、Worker 子任务默认抑制；新控制面加法字段结构兼容 |
 | `0.29.0` | `0.1.5` | `0.1.3` | `gateway.v1` | `v0.1.5-packages.1` | 已取代；飞书 + 钉钉入站附件上传（`/v1/attachments`）；dsh 双代适配 |
 | `0.28.1` | `0.1.4` | `0.1.3` | `gateway.v1` | `v0.1.4-packages.1` | 已取代；无真实 `@she/client.uploadAttachment`，入站附件在运行时明确报不支持 |
 | `0.28.0` | `0.1.4` | `0.1.3` | `gateway.v1` | `v0.1.4-packages.1` | 已取代；dsh `0.2.1-rc.2` 与 `0.3.0-rc.2` 双代适配（§7） |
@@ -44,18 +44,19 @@ companion 版本号绑定。连接器只通过公开的 `@she/protocol`、`@she/
 
 ## 3. SHE control-plane 契约
 
-`0.29.0` 使用 SHE packages `v0.1.5-packages.1`（`@she/client 0.1.5` 首次提供真实
-`uploadAttachment`；`@she/protocol 0.1.3` 同步到该发布集）。连接器依赖：
+`0.30.1` 使用 SHE packages `v0.1.6-packages.1`（`@she/client 0.1.6` / `@she/protocol 0.1.4`；
+任务身份、Terminal helper、共享工作区与 Sandbox 事务类型同步到该发布集）。连接器依赖：
 
 - `gateway.v1` handshake / health / snapshot / NDJSON events；
 - 入站附件上传：
   - `POST /v1/attachments?fileName=<name>&mediaType=<type>`，body 为原始字节；
   - 返回服务端签发的 `AttachmentRef`，连接器放入 `GatewayMessageEvent.attachments` /
     `GatewayCommandInvocation.attachments`；
-- 任务事件加法字段（SHE 控制面 2026-12-24 起）：
-  - `title/seq/parentTaskId/rootTaskId/resultPath/sourceAgentId/sourceAgentRole`；
-  - `task.completed` / `task.failed` 的 `terminalEnvelope`；
+- 任务事件身份/终态字段（SHE 控制面 2026-12-24 起，`@she/protocol 0.1.4` 已公开类型）：
+  - `title/seq/parentTaskId/rootTaskId/resultPath/sourceAgentId/sourceAgentRole` 与 `workspaceId/teamGroupId/agentSessionId`；
+  - `task.completed` / `task.failed` 的 `terminalEnvelope`（canonical `TaskTerminalEnvelope`）；
   - `GatewayMessageResult.conversationKey`（principal-scoped Origin）；
+  - `artifact.created` 同样携带完整任务身份与 Origin；
   - `topicId` 为可选标签，仅用于唯一无冲突的兼容回退；connector 对缺失字段向后兼容；
 - 顶层 `type: "approval"` 事件：
   - `approval.requested`
@@ -121,13 +122,13 @@ SHE 侧本轮变更（sandbox 内 dsh `0.2.2-rc.5 → 0.3.0-rc.2`、下线 `dsh-
 | 目标路由 A2 | ✅ 已实现 | `taskTargets → conversationTargets → 任务树 → 唯一无冲突 topic 回退`；多窗口/无 connectorId PWA fail-closed + 诊断 |
 | 任务身份/终态 E1 | ✅ 已实现 | `TaskFoldState` schema-1 加法字段；`terminalEnvelope` 优先 + 同格式 fallback；状态卡/fallback 含完整 taskId |
 | Worker 子任务 E2 | ✅ 已实现 | 默认 `summary-only` 抑制 standalone 正文/artifact；显式 visible 时带 `Worker:` 归属；事件/artifact 幂等 |
-| 跨平台回归 | ✅ 通过 | Feishu + DingTalk 共享 runtime/task-fold；64 files / 662 tests |
-| 新 packages pin | ⏳ 待 SHE 发布 | 当前 pin 为 `v0.1.5-packages.1`；connector 已兼容加法字段，发包后升级 URL/SHA 与矩阵 |
+| 跨平台回归 | ✅ 通过 | Feishu + DingTalk 共享 runtime/task-fold；64 files / 673 tests |
+| 新 packages pin | ✅ 已升级 | `0.30.1` pin 到 SHE `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`），`package.json` / `pnpm-workspace.yaml` / `pnpm-lock.yaml` / `compatibility.json` 一致 |
 
 ## 6. 验证边界
 
 - `tsc -b`：通过；
-- Vitest：**64 files / 662 tests**（0.30.0；含 A2 目标路由、E1/E2 终态渲染、任务身份与跨平台回归）；
+- Vitest：**64 files / 673 tests**（0.30.1；含 A2 目标路由、E1/E2 终态渲染、canonical protocol helper 门禁、artifact 身份/Origin 与跨平台回归）；
 - **boot 级门禁**：`bash scripts/boot-smoke.sh`（用已安装宿主自身的 `composeEntries` 复现真实组合，断言无抛错的代际表达式、无可挂载的 `list_agents` 行、`not found` 类告警 ≤1）；已并入 `publish-snapshot.sh check`。
 - approval 专项使用 SHE 公开 approval fixtures 与真实 UDS HMAC header 兼容回归；
 - 真实 Feishu App + SHE control plane + agent runtime 联调仍需在两侧发布环境中执行；
@@ -217,3 +218,13 @@ feishu4dsh-tool-subagent-list-agents (…): disabled expression failed: cannot g
   `file.inbound` / `image.inbound` 仅在 transport 支持下载时声明。
 - 验证：`tsc -b` ✓；`vitest run` **61 files / 632 tests** ✓；真实 `@she/client 0.1.5`
   `uploadAttachment` 门禁通过。真实钉钉租户权限/回调格式仍待真机联调。
+
+## 9. 0.30.1 SHE packages v0.1.6 收口（2026-12-25）
+
+- SHE 已发布 dev `0.8.64-dev.1` 与 packages `v0.1.6-packages.1`；connector 固定
+  `@she/protocol 0.1.4` / `@she/client 0.1.6`，同步 `package.json`、`pnpm-workspace.yaml`
+  overrides、`pnpm-lock.yaml` integrity 与 `compatibility.json`；
+- `task-terminal.ts` 运行时委托 pinned `@she/protocol` 的 canonical helper，新增真实包 helper 门禁；
+- 合入 R86 路由冲突/歧义 fail-closed、verbose 终态与 Worker 口径，以及 R87 artifact-first
+  Worker 身份/Origin 回归；
+- 验证：`tsc -b` ✓；Vitest **64 files / 673 tests** ✓；快照门禁与 release tarball 见发布资产。

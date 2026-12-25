@@ -478,4 +478,158 @@ describe('SHE task terminal envelope and Worker visibility (E1/E2)', () => {
     expect(finalText).toContain('result: /shared/worker-1/projects/ws-1/tasks/task-fixture-1/result.md')
     await runtime.stop()
   })
+
+  it('keeps Worker summary-only suppression in verbose mode', async () => {
+    const output = renderPort()
+    let processed = 0
+    const events = terminalEvents({
+      title: '迁移脚本',
+      seq: 7,
+      parentTaskId: 'task-root-1',
+      rootTaskId: 'task-root-1',
+      sourceAgentId: 'worker-verbose-1',
+      sourceAgentRole: 'worker',
+    })
+    events.splice(2, 0, taskEventWith(GATEWAY_V1_FIXTURES.artifactEvent, {
+      title: '迁移脚本',
+      seq: 7,
+      parentTaskId: 'task-root-1',
+      rootTaskId: 'task-root-1',
+      sourceAgentId: 'worker-verbose-1',
+      sourceAgentRole: 'worker',
+      eventId: 'evt-verbose-worker-artifact',
+      sequence: 3,
+    }))
+    events[3] = { ...events[3]!, event: { ...(events[3] as { event: object }).event, sequence: 4 } } as GatewayServerEvent
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({
+        version: 'test',
+        port: output.port,
+        artifactReader: async () => ({ bytes: Buffer.from('data') }),
+        onTaskEvent: () => { processed += 1 },
+      }),
+      createClient: async () => fakeClient(events),
+      progressMode: 'verbose',
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: 'req-verbose-worker-hidden', actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    await waitFor(() => processed >= 4)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(output.state.texts.some(text => text.startsWith('任务已完成 · ') || text.startsWith('Worker: '))).toBe(false)
+    expect(output.state.files).toHaveLength(0)
+    await runtime.stop()
+  })
+
+  it('uses the canonical terminal header and Worker attribution in verbose mode', async () => {
+    const output = renderPort()
+    const events = terminalEvents({
+      title: '迁移脚本',
+      seq: 7,
+      parentTaskId: 'task-root-1',
+      rootTaskId: 'task-root-1',
+      sourceAgentId: 'worker-verbose-2',
+      sourceAgentRole: 'worker',
+    })
+    events.splice(2, 0, taskEventWith(GATEWAY_V1_FIXTURES.artifactEvent, {
+      title: '迁移脚本',
+      seq: 7,
+      parentTaskId: 'task-root-1',
+      rootTaskId: 'task-root-1',
+      sourceAgentId: 'worker-verbose-2',
+      sourceAgentRole: 'worker',
+      eventId: 'evt-verbose-worker-visible-artifact',
+      sequence: 3,
+    }))
+    events[3] = { ...events[3]!, event: { ...(events[3] as { event: object }).event, sequence: 4 } } as GatewayServerEvent
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({
+        version: 'test',
+        port: output.port,
+        artifactReader: async () => ({ bytes: Buffer.from('data') }),
+      }),
+      createClient: async () => fakeClient(events),
+      progressMode: 'verbose',
+      workerTaskDisplay: 'visible',
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: 'req-verbose-worker-visible', actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    const expected = 'Worker: worker-verbose-2 · 任务已完成 · 任务编号 #7 · task task-fixture-1 · 迁移脚本'
+    await waitFor(() => output.state.texts.some(text => text.startsWith(expected)))
+    await waitFor(() => output.state.files.length === 1)
+    expect(output.state.fileCaptions[0]).toContain('Worker: worker-verbose-2 · ')
+    await runtime.stop()
+  })
+
+  it('uses the canonical terminal header for a coordinator completion in verbose mode', async () => {
+    const output = renderPort()
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port: output.port }),
+      createClient: async () => fakeClient(terminalEvents({ title: '迁移脚本', seq: 7 })),
+      progressMode: 'verbose',
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: 'req-verbose-coordinator', actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    const expected = '任务已完成 · 任务编号 #7 · task task-fixture-1 · 迁移脚本'
+    await waitFor(() => output.state.texts.some(text => text.startsWith(expected)))
+    await runtime.stop()
+  })
+
+  it('classifies a Worker from artifact identity when artifact is the first event', async () => {
+    const output = renderPort()
+    const events: GatewayServerEvent[] = [
+      taskEventWith(GATEWAY_V1_FIXTURES.artifactEvent, {
+        eventId: 'evt-artifact-first-worker',
+        sequence: 1,
+        title: '产物任务',
+        seq: 8,
+        parentTaskId: 'task-root-1',
+        rootTaskId: 'task-root-1',
+        sourceAgentId: 'worker-artifact-only',
+        sourceAgentRole: 'worker',
+      }),
+      taskEventWith(GATEWAY_V1_FIXTURES.completedEvent, {
+        eventId: 'evt-artifact-first-complete',
+        sequence: 2,
+        summary: 'done',
+      }),
+    ]
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({
+        version: 'test',
+        port: output.port,
+        artifactReader: async () => ({ bytes: Buffer.from('data') }),
+      }),
+      createClient: async () => fakeClient(events),
+      progressMode: 'collapse',
+      taskFoldStore: new MemoryTaskFoldStore(),
+      taskFoldThrottleMs: 0,
+    })
+    await runtime.start()
+    await runtime.dispatchInbound({
+      kind: 'command', requestId: 'req-artifact-first-worker', actor: { id: 'u1', kind: 'user' },
+      conversation: { id: 'c1', kind: 'dm' }, rawCommand: '/task',
+    })
+    await waitFor(() => output.state.cardUpdates.some(item => JSON.stringify(item.card).includes('已完成')))
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(output.state.texts.some(text => text.startsWith('任务已完成 · '))).toBe(false)
+    expect(output.state.files).toHaveLength(0)
+    const cardJson = JSON.stringify(output.state.cards)
+    expect(cardJson).toContain("**task：**`task-fixture-1`")
+    expect(cardJson).toContain('产物任务')
+    expect(cardJson).toContain('#8')
+    await runtime.stop()
+  })
 })

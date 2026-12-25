@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { SheClient } from '@she/client'
+import { SHE_CLIENT_VERSION, SheClient } from '@she/client'
 import {
   CHANNEL_CAPABILITIES_V1,
   GATEWAY_PROTOCOL_VERSION,
@@ -157,7 +157,8 @@ describe('SHE probe client', () => {
   })
 
 
-  it('uses the real @she/client 0.1.5 uploadAttachment against a fake control plane', async () => {
+  it('uses the real @she/client 0.1.6 uploadAttachment against a fake control plane', async () => {
+    expect(SHE_CLIENT_VERSION).toBe('0.1.6')
     expect(typeof SheClient.prototype.uploadAttachment).toBe('function')
 
     const dir = await mkdtemp(join(tmpdir(), 'she-client-upload-'))

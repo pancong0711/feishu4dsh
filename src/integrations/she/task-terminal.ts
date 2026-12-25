@@ -1,11 +1,12 @@
 /**
  * Task terminal display envelope compatibility layer.
  *
- * SHE owns the canonical task identity and terminal wording. The current
- * published `@she/protocol` tarball predates `task-terminal` exports, so this
- * module keeps the connector compatible with the additive wire fields while
- * always preferring the public protocol helpers when the upgraded package is
- * installed. It never mutates result files, transcripts or model output.
+ * SHE owns the canonical task identity and terminal wording. The pinned
+ * `@she/protocol` 0.1.4 package exports the canonical `task-terminal` helpers;
+ * this module always delegates to them and retains the same-format fallback
+ * only for mixed/older optional-package installations. The connector-specific
+ * composition below preserves compact `task.report` pointers and Worker
+ * attribution without mutating result files, transcripts or model output.
  * @module feishu4dsh/integrations/she/task-terminal
  */
 

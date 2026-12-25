@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.30.1 (2026-12-25)
+
+**SHE packages v0.1.6 收口 + Task Origin / artifact 身份加固**
+
+- **依赖升级**：`@she/protocol 0.1.3 → 0.1.4`、`@she/client 0.1.5 → 0.1.6`，固定到 SHE
+  `v0.1.6-packages.1` GitHub Release tarball；`package.json`、`pnpm-workspace.yaml` overrides、
+  `pnpm-lock.yaml`、`compatibility.json`、`docs/COMPATIBILITY.md`、`docs/CONFIG.md` 同步
+  URL / SHA-256 / lockfile integrity。
+- **协议 helper 启用**：`@she/protocol 0.1.4` 已导出 canonical `TaskTerminalEnvelope`、
+  `buildTaskTerminalEnvelope()`、`taskTerminalMessageText()`、标题/状态词 helper；
+  `src/integrations/she/task-terminal.ts` 运行时委托公开 helper（保留同格式 fallback 以兼容旧包混装），
+  `GatewayMessageResult.conversationKey` 与任务身份字段成为 pinned 类型；新增真实协议 helper 门禁。
+- **任务路由加固（R86，随本版首次发布）**：精确 `taskTargets[taskId]` 与事件 Task Origin
+  `conversationKey` 冲突时 fail-closed（`route_conflict` + 完整诊断）；无 `connectorId` 时
+  `conversationKey` 仅在全局唯一命中，多命中按 `ambiguous_conversation` 拒绝；task/approval 诊断补
+  `connectorId`/`principalId`；`verbose` 模式终态使用 canonical header，Worker 默认 `summary-only`、
+  visible 时带 `Worker:` 归属。
+- **artifact 身份/Origin 回归（R87）**：SHE `artifact.created` 已透传完整任务身份、hard scope 与
+  Task Origin；新增 2 条 artifact-first 回归，确保 Worker 即使首事件是 artifact 也能被识别并路由到
+  创建窗口，后续终态仍按 `summary-only` 抑制。
+- 验证：`tsc -b` ✓；Vitest **64 files / 673 tests** ✓；去敏快照门禁（凭据/悬空引用、boot-smoke、
+  快照内 typecheck/test/build）通过。
+
 ## 0.30.0 (2026-12-24)
 
 **SHE 协同：A2 任务目标路由 + E1/E2 任务身份、终态信封与 Worker 子任务收口**
