@@ -205,8 +205,9 @@ feishu4dsh-gateway
 | `FEISHU4DSH_LOCALE` | `auto` | `auto` / `zh-CN` / `en-US` |
 | `FEISHU4DSH_PROGRESS_MODE` | `collapse` | `collapse` / `compact` / `verbose`；SHE 任务进度呈现模式 |
 | `FEISHU4DSH_PROGRESS_HISTORY_LIMIT` | `50` | 状态卡折叠区最多保留历史条数（>=1） |
-| `FEISHU4DSH_PROGRESS_THROTTLE_MS` | `500` | 卡片更新最小间隔（>=0，建议 300–1000） |
-| `FEISHU4DSH_TASK_STATE_DIR` | `$XDG_STATE_HOME/feishu4dsh/tasks` | TaskFoldState 与审批卡片映射持久化目录，0600 JSON 原子写；审批映射位于其 `approvals/` 子目录 |
+| `FEISHU4DSH_PROGRESS_THROTTLE_MS` | `500` | 卡片更新最小间隔（>=0，建议 300–1000）；文本通道用于过程摘要节流 |
+| `FEISHU4DSH_WORKER_TASK_DISPLAY` | `summary-only` | `summary-only` / `visible`；Worker 子任务最终正文/文件是否独立发送（visible 时带 `Worker:` 归属） |
+| `FEISHU4DSH_TASK_STATE_DIR` | `$XDG_STATE_HOME/feishu4dsh/tasks` | TaskFoldState、审批卡片与普通卡片目标映射持久化目录，0600 JSON 原子写；审批映射位于 `approvals/`、普通卡片目标位于 `card-targets/` |
 
 部署约束：
 
@@ -248,7 +249,8 @@ feishu4dsh-gateway
 
 | feishu4dsh | @she/protocol | @she/client | gateway protocol | 备注 |
 |---|---|---|---|---|
-| 0.30.1 | 0.1.4 | 0.1.6 | `gateway.v1` | 当前；SHE `v0.1.6-packages.1`；A2 目标路由/任务树、canonical `TaskTerminalEnvelope` helper、状态卡身份与 Worker 默认只更新状态卡；artifact 身份/Origin fail-closed |
+| 0.30.2 | 0.1.4 | 0.1.6 | `gateway.v1` | 当前；SHE `v0.1.6-packages.1`；飞书话题回复锚点 fail-closed、普通卡片目标持久化、钉钉 throttle 过程摘要、Worker 展示配置 |
+| 0.30.1 | 0.1.4 | 0.1.6 | `gateway.v1` | 已取代；A2 目标路由/任务树、canonical `TaskTerminalEnvelope` helper、状态卡身份与 Worker 默认只更新状态卡；artifact 身份/Origin fail-closed |
 | 0.30.0 | 0.1.3 | 0.1.5 | `gateway.v1` | 已取代；SHE `v0.1.5-packages.1`；任务目标路由/终态信封结构兼容层（新 packages 前） |
 | 0.29.0 | 0.1.3 | 0.1.5 | `gateway.v1` | 已取代；SHE `v0.1.5-packages.1`；飞书 + 钉钉入站附件上传（`/v1/attachments`）；真实 `@she/client.uploadAttachment` 门禁 |
 | 0.26.x | 0.1.2 | 0.1.3 | `gateway.v1` | SHE `v0.1.3-packages.1` 正式 tarball；事件流不再继承 30s HTTP timeout；task event fixtures、artifact kind/final、task.failed outcome |
@@ -335,9 +337,10 @@ dingtalk4dsh-gateway --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 | `DINGTALK_ALLOWED_CONVERSATION_IDS` | 空 | conversation id 白名单，逗号分隔 |
 | `DINGTALK_HEALTH_PORT` | 未启用 | 可选 `127.0.0.1` 状态端口 |
 | `DINGTALK4DSH_ENV_FILE` | 未设置 | 可选 0600 env 文件绝对路径；也可用 `--env-file` |
-| `DINGTALK4DSH_PROGRESS_MODE` | `collapse` | `collapse` / `compact` / `verbose`；DingTalk 文本首期只发终态摘要 |
+| `DINGTALK4DSH_PROGRESS_MODE` | `collapse` | `collapse` / `compact` / `verbose`；文本通道按 throttle 发送过程摘要，终态发送紧凑状态摘要 |
 | `DINGTALK4DSH_PROGRESS_HISTORY_LIMIT` | `50` | 折叠历史上限（>=1） |
-| `DINGTALK4DSH_PROGRESS_THROTTLE_MS` | `500` | 状态更新节流（>=0） |
+| `DINGTALK4DSH_PROGRESS_THROTTLE_MS` | `500` | 文本过程/状态摘要节流（>=0）；同一任务按进度签名去重 |
+| `DINGTALK4DSH_WORKER_TASK_DISPLAY` | `summary-only` | `summary-only` / `visible`；Worker 最终正文/文件是否独立发送；过程摘要始终带 Worker 归属 |
 | `DINGTALK4DSH_TASK_STATE_DIR` | cursor 同目录 `tasks/` | TaskFoldState 持久化目录 |
 | `DINGTALK_ALLOWED_DOWNLOAD_HOSTS` | `dingtalk.com,aliyuncs.com,alicdn.com` | 机器人签名下载 URL 的 host 白名单，逗号分隔；校验 HTTPS 且拒绝内嵌凭据 |
 | `DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_BYTES` | `10485760`（10 MiB） | 单个入站媒体下载上限；与 SHE `SHE_ATTACHMENT_MAX_BYTES` 对齐 |
@@ -373,16 +376,21 @@ RenderIntent 时返回可读文本或明确错误，不静默丢弃。`sessionWe
 - 失败（下载/限额/上传/旧 client 不支持）向原会话发明确错误，不提交只有占位符的消息；
 - 真机前提：企业内部应用/机器人需具备机器人消息文件下载权限，实际租户回调字段需联调确认。
 
-DingTalk 同样复用 SHE 任务折叠核心，但文本能力不支持消息更新，因此：
+DingTalk 同样复用 SHE 任务折叠核心；由于文本能力不支持消息更新，采用 throttled 过程摘要：
 
-- accepted/progress/tool/reasoning 只进入内存 TaskFoldState，不逐条发消息；
-- 终态发送一条紧凑状态摘要；
-- 最终正文只发送一次；
+- `task.accepted` / `task.progress` / `tool.call` / `artifact.created` 等状态更新：
+  首个更新立即发送一条紧凑摘要，后续按 `progressSignature` 去重并经
+  `DINGTALK4DSH_PROGRESS_THROTTLE_MS` 节流发送；摘要包含任务身份、阶段与最近可观察步骤；
+- `agent.delta(channel=text)` 继续累积为最终正文，不逐 token 发送；
+- 终态/needs_attention 立即发送紧凑状态摘要，最终正文只发送一次；
+- Worker 任务过程摘要带 `Worker: <sourceAgentId> · ` 归属；最终正文/文件仍由
+  `workerTaskDisplay` 控制（默认 `summary-only` 抑制）；
 - final artifact 无文件能力时发送一次明确降级提示；
+- 关闭时只 flush 待发送计时器，不重复发送已交付的终态文本；
 - `DINGTALK4DSH_PROGRESS_MODE=verbose` 保留逐事件调试行为。
 
 
-### SHE 事件目标路由与终态展示（0.30.0 起，0.30.1 更新协议 helper）
+### SHE 事件目标路由与终态展示（0.30.0 起，0.30.2 更新话题/卡片可靠性）
 
 - 目标解析顺序：`taskTargets[taskId]` → `conversationTargets[connectorId, conversationKey]`
   → `parentTaskId/rootTaskId` 任务树继承 → 同 connector 唯一无冲突的 `topicId` 兼容回退；
@@ -393,6 +401,10 @@ DingTalk 同样复用 SHE 任务折叠核心，但文本能力不支持消息更
   `任务已完成 · 任务编号 #<seq> · task <taskId> · <title>`，失败/取消/中断/等待补充信息替换状态词；
 - 状态卡标题/正文含序号或回退引用、标题与完整 taskId；Worker 子任务默认只更新状态卡，
   不发送 standalone 最终正文/artifact；显式开启可见时才发送并带 `Worker: <id>` 归属。
+- 飞书话题目标（`kind=thread` 或带 `threadId`）必须带 `replyTo.messageId`；缺失时抛
+  `feishu_reply_anchor_missing` 并输出目标诊断，绝不静默退回群聊根区（文本/卡片/状态卡/文件/审批统一）；
+- 普通卡片 `messageId → RenderTarget` 经 `card-target-store` 持久化，重启或 512 条缓存淘汰后仍可恢复；
+  未知卡片或 chat 不匹配时拒绝向 SHE 提交群聊级 interaction，仅在点击卡片锚点做安全提示；
 
 ### 任务进度折叠（Feishu SHE 模式）
 

@@ -30,7 +30,7 @@ export interface TaskFoldRenderer {
     view: TaskProgressView,
     mode: Exclude<TaskProgressMode, 'verbose'>,
     messageId?: string,
-  ): Promise<{ readonly messageId?: string }>
+  ): Promise<{ readonly messageId?: string } | void>
   renderFallbackStatus?(target: RenderTarget, view: TaskProgressView, error: unknown): Promise<void>
   renderFinalText(target: RenderTarget, text: string, state: TaskFoldState): Promise<void>
   renderFinalArtifact(
@@ -59,6 +59,20 @@ function terminalStatus(view: TaskProgressView): boolean {
     || view.status === 'interrupted'
 }
 
+/** Coalescing key for text-only mid-task status summaries. */
+function progressSignature(view: TaskProgressView): string {
+  const latest = view.history[view.history.length - 1]
+  return [
+    view.status,
+    view.currentStage ?? '',
+    view.queuePosition === undefined ? '' : String(view.queuePosition),
+    String(view.artifactCount),
+    String(view.history.length),
+    latest?.text ?? '',
+    view.latestError?.message ?? '',
+  ].join('|')
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise(resolve => {
     const timer = setTimeout(resolve, ms)
@@ -71,6 +85,8 @@ export class TaskFoldController {
   private readonly states = new Map<string, TaskFoldState>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly queues = new Map<string, Promise<void>>()
+  private readonly progressSignatures = new Map<string, string>()
+  private readonly progressSummariesSent = new Set<string>()
   private readonly throttleMs: number
   private readonly historyLimit: number
   private readonly now: () => number
@@ -127,11 +143,30 @@ export class TaskFoldController {
     const mustSendStatus = hasTerminalOutput || terminalStatus(view) || view.status === 'needs_attention'
     if (mustSendStatus) {
       await this.flushStatusNow(event.taskId)
-    } else if (result.statusUpdate && this.options.renderer.canUpdateStatus) {
-      if (result.state.statusCardMessageId === undefined) {
-        await this.flushStatusNow(event.taskId)
+    } else if (result.statusUpdate) {
+      if (this.options.renderer.canUpdateStatus) {
+        if (result.state.statusCardMessageId === undefined) {
+          await this.flushStatusNow(event.taskId)
+        } else {
+          this.scheduleStatus(event.taskId)
+        }
       } else {
-        this.scheduleStatus(event.taskId)
+        // Text-only channels cannot patch a status message. Send a concise,
+        // throttled and de-duplicated progress summary instead of staying
+        // silent until the task terminal state.
+        const signature = progressSignature(view)
+        if (this.progressSignatures.get(event.taskId) !== signature) {
+          this.progressSignatures.set(event.taskId, signature)
+          // Text transports return no messageId, so track delivery separately
+          // from statusCardMessageId; otherwise every event would flush
+          // immediately and bypass the throttle.
+          if (!this.progressSummariesSent.has(event.taskId)) {
+            this.progressSummariesSent.add(event.taskId)
+            await this.flushStatusNow(event.taskId)
+          } else {
+            this.scheduleStatus(event.taskId)
+          }
+        }
       }
     }
 
@@ -202,7 +237,7 @@ export class TaskFoldController {
         const next: TaskFoldState = {
           ...state,
           statusCardBroken: false,
-          ...(receipt.messageId === undefined ? {} : { statusCardMessageId: receipt.messageId }),
+          ...(receipt?.messageId === undefined ? {} : { statusCardMessageId: receipt.messageId }),
         }
         this.states.set(taskId, next)
         await this.options.store.save(next)
@@ -226,11 +261,18 @@ export class TaskFoldController {
     }
   }
 
-  /** Flush pending cards and stop accepting events. */
+  /**
+   * Flush only pending throttled updates and stop accepting events.
+   *
+   * States whose current status was already delivered must not be re-sent on
+   * shutdown: text-only channels cannot patch and would duplicate the last
+   * progress/terminal message.
+   */
   async stop(): Promise<void> {
     this.stopped = true
+    const pending = [...this.timers.keys()]
     for (const timer of this.timers.values()) clearTimeout(timer)
     this.timers.clear()
-    await Promise.all([...this.states.keys()].map(taskId => this.flushStatus(taskId).catch(() => undefined)))
+    await Promise.all(pending.map(taskId => this.flushStatus(taskId).catch(() => undefined)))
   }
 }

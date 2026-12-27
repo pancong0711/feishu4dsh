@@ -10,6 +10,7 @@ import {
   type GatewayServerEvent,
   type GatewaySnapshot,
   type GatewayWelcome,
+  type RenderIntent,
 } from '@she/protocol'
 import type { FeishuPort, SendInput } from '../src/adapter.js'
 import { resolveAuthorization } from '../src/acl.js'
@@ -18,8 +19,10 @@ import type { SheGatewayConfig } from '../src/gateway/config.js'
 import { SheGateway } from '../src/gateway/she-gateway.js'
 import {
   MemorySheApprovalCardStore,
+  MemorySheCardTargetStore,
   type SheApprovalActionClient,
   type SheApprovalCardStore,
+  type SheCardTargetStore,
   type SheRuntimeClient,
   type SheServerEvent,
 } from '../src/integrations/she/index.js'
@@ -79,7 +82,9 @@ function welcome(): GatewayWelcome {
   }
 }
 
-function fakeClient() {
+function fakeClient(
+  commandRenderIntents: readonly RenderIntent[] = [GATEWAY_V1_FIXTURES.renderIntents[0]!],
+) {
   const messages: GatewayMessageEvent[] = []
   const commands: string[] = []
   const interactions: GatewayInteractionResponse[] = []
@@ -100,7 +105,7 @@ function fakeClient() {
         requestId: command.requestId,
         taskId: 'task-1',
         topicId: 'topic-1',
-        commandResult: { renderIntents: [GATEWAY_V1_FIXTURES.renderIntents[0]!] },
+        commandResult: { renderIntents: [...commandRenderIntents] },
       }
     },
     interaction: async interaction => {
@@ -205,6 +210,8 @@ function gatewayFor(
     readonly approvalActions?: SheApprovalActionClient
     readonly approvers?: readonly string[]
     readonly approvalCardStore?: SheApprovalCardStore
+    readonly cardTargetStore?: SheCardTargetStore
+    readonly reports?: string[]
   } = {},
 ) {
   const feishu = new FakeFeishuPort()
@@ -219,11 +226,12 @@ function gatewayFor(
   const gateway = new SheGateway({
     config: config(),
     version: 'test',
-    report: () => undefined,
+    report: line => options.reports?.push(line),
     core,
     createClient: async () => client,
     ...(options.approvalActions === undefined ? {} : { createApprovalClient: () => options.approvalActions as SheApprovalActionClient }),
     ...(options.approvalCardStore === undefined ? {} : { approvalCardStore: options.approvalCardStore }),
+    ...(options.cardTargetStore === undefined ? {} : { cardTargetStore: options.cardTargetStore }),
   })
   return { feishu, gateway }
 }
@@ -265,12 +273,19 @@ describe('standalone feishu4dsh → SHE gateway', () => {
     await gateway.stop()
   })
 
-  it('forwards card/form interactions with the original conversation', async () => {
-    const { feishu, she, gateway } = await startGateway()
-    feishu.emit('message', message('register chat'))
-    await waitFor(() => she.messages.length === 1)
+  it('forwards card/form interactions with the original thread target', async () => {
+    const she = fakeClient([GATEWAY_V1_FIXTURES.renderIntents[1]!])
+    const { feishu, gateway } = gatewayFor(she.client, { cardTargetStore: new MemorySheCardTargetStore() })
+    await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    const inbound = message('/card')
+    feishu.emit('message', inbound)
+    await waitFor(() => feishu.sent.some(record => record.input.card !== undefined))
+    const cardRecord = feishu.sent.find(record => record.input.card !== undefined)!
+    const cardMessageId = `msg-${String(feishu.sent.indexOf(cardRecord) + 1)}`
+    expect(cardRecord.options).toEqual({ replyTo: inbound.messageId, replyInThread: true })
+
     feishu.emit('cardAction', {
-      messageId: 'om_card',
+      messageId: cardMessageId,
       chatId: 'oc_chat',
       operator: { openId: 'ou_user', name: 'User' },
       action: {
@@ -289,8 +304,84 @@ describe('standalone feishu4dsh → SHE gateway', () => {
     expect(she.interactions[0]).toMatchObject({
       interactionId: 'int-form',
       values: { notes: 'hello' },
-      conversation: { id: 'oc_chat', kind: 'group' },
+      conversation: { id: 'oc_chat:omt_thread', kind: 'thread', parentId: 'oc_chat', threadId: 'omt_thread' },
+      replyTo: { messageId: inbound.messageId, threadId: 'omt_thread' },
     })
+    const interactionReply = feishu.sent.at(-1)
+    expect(interactionReply?.to).toBe('oc_chat')
+    expect(interactionReply?.options).toEqual({ replyTo: inbound.messageId, replyInThread: true })
+    await gateway.stop()
+  })
+
+  it('restores an ordinary card target after a connector restart and rejects unknown cards safely', async () => {
+    const store = new MemorySheCardTargetStore()
+    const firstShe = fakeClient([GATEWAY_V1_FIXTURES.renderIntents[1]!])
+    const first = gatewayFor(firstShe.client, { cardTargetStore: store })
+    await expect(first.gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    const inbound = message('/card')
+    first.feishu.emit('message', inbound)
+    await waitFor(() => first.feishu.sent.some(record => record.input.card !== undefined))
+    const cardMessageId = `msg-${String(first.feishu.sent.indexOf(first.feishu.sent.find(record => record.input.card !== undefined)!) + 1)}`
+    await first.gateway.stop()
+
+    const secondShe = fakeClient()
+    const second = gatewayFor(secondShe.client, { cardTargetStore: store })
+    await expect(second.gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    second.feishu.emit('cardAction', {
+      messageId: cardMessageId,
+      chatId: 'oc_chat',
+      operator: { openId: 'ou_user', name: 'User' },
+      action: {
+        value: { she: { interactionId: 'int-after-restart', actionId: 'submit' } },
+        tag: 'button',
+      },
+      raw: { action: { form_value: {} } },
+    })
+    await waitFor(() => secondShe.interactions.length === 1)
+    expect(secondShe.interactions[0]).toMatchObject({
+      interactionId: 'int-after-restart',
+      conversation: { id: 'oc_chat:omt_thread', kind: 'thread', parentId: 'oc_chat', threadId: 'omt_thread' },
+      replyTo: { messageId: inbound.messageId, threadId: 'omt_thread' },
+    })
+    await second.gateway.stop()
+
+    // An unknown card must never degrade to a group-level SHE interaction.
+    const reports: string[] = []
+    const thirdShe = fakeClient()
+    const third = gatewayFor(thirdShe.client, { reports })
+    await expect(third.gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    third.feishu.emit('cardAction', {
+      messageId: 'om_card_unknown',
+      chatId: 'oc_chat',
+      operator: { openId: 'ou_user', name: 'User' },
+      action: {
+        value: { she: { interactionId: 'int-unknown', actionId: 'submit' } },
+        tag: 'button',
+      },
+    })
+    await waitFor(() => reports.some(line => line.includes('card interaction int-unknown rejected')))
+    expect(thirdShe.interactions).toHaveLength(0)
+    expect(third.feishu.sent).toHaveLength(1)
+    expect(third.feishu.sent[0]).toMatchObject({
+      to: 'oc_chat',
+      input: { text: expect.stringContaining('SHE 交互上下文已失效') },
+      options: { replyTo: 'om_card_unknown', replyInThread: true },
+    })
+    await third.gateway.stop()
+  })
+
+  it('refuses to send a thread-targeted reply when replyTo.messageId is missing', async () => {
+    const reports: string[] = []
+    const she = fakeClient()
+    const { feishu, gateway } = gatewayFor(she.client, { reports })
+    await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    feishu.emit('message', { ...message('/hello'), messageId: undefined })
+    await waitFor(() => reports.some(line => line.includes('feishu_reply_anchor_missing')))
+    expect(feishu.sent).toHaveLength(0)
+    expect(reports.some(line =>
+      line.includes('replyTo.messageId=-')
+      && line.includes('conversationId=oc_chat:omt_thread')
+      && line.includes('conversationKind=thread'))).toBe(true)
     await gateway.stop()
   })
 
@@ -321,7 +412,8 @@ describe('standalone feishu4dsh → SHE gateway', () => {
     }
     const { feishu, gateway } = gatewayFor(she.client, { approvalActions })
     await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
-    feishu.emit('message', message('run this'))
+    const inbound = message('run this')
+    feishu.emit('message', inbound)
     await waitFor(() => she.messages.length === 1)
     she.enqueue({
       type: 'approval',
@@ -336,6 +428,7 @@ describe('standalone feishu4dsh → SHE gateway', () => {
     await waitFor(() => feishu.sent.some(record => record.input.card !== undefined))
     const cardRecord = feishu.sent.find(record => record.input.card !== undefined)
     const cardMessageId = `msg-${String(feishu.sent.indexOf(cardRecord!) + 1)}`
+    expect(cardRecord?.options).toEqual({ replyTo: inbound.messageId, replyInThread: true })
 
     feishu.emit('cardAction', {
       messageId: cardMessageId,
@@ -451,7 +544,8 @@ describe('standalone feishu4dsh → SHE gateway', () => {
     }
     const { feishu, gateway } = gatewayFor(she.client, { approvalActions, approvers: ['ou_owner'] })
     await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
-    feishu.emit('message', message('run this'))
+    const inbound = message('run this')
+    feishu.emit('message', inbound)
     await waitFor(() => she.messages.length === 1)
     she.enqueue({
       type: 'approval',
@@ -466,6 +560,7 @@ describe('standalone feishu4dsh → SHE gateway', () => {
     await waitFor(() => feishu.sent.some(record => record.input.card !== undefined))
     const cardRecord = feishu.sent.find(record => record.input.card !== undefined)
     const cardMessageId = `msg-${String(feishu.sent.indexOf(cardRecord!) + 1)}`
+    expect(cardRecord?.options).toEqual({ replyTo: inbound.messageId, replyInThread: true })
     feishu.emit('cardAction', {
       messageId: cardMessageId,
       chatId: 'oc_chat',

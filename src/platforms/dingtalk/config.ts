@@ -19,6 +19,7 @@ import {
   type ResolvedConnectorEnvironment,
 } from '../env-file.js'
 import type { TaskProgressMode } from '../../integrations/she/task-fold.js'
+import type { WorkerTaskDisplay } from '../../integrations/she/runtime.js'
 import {
   DEFAULT_INBOUND_ATTACHMENT_COUNT,
   DEFAULT_INBOUND_ATTACHMENT_LIMITS,
@@ -48,6 +49,7 @@ export interface DingTalkGatewayConfig {
   readonly progressMode?: TaskProgressMode
   readonly progressHistoryLimit?: number
   readonly progressThrottleMs?: number
+  readonly workerTaskDisplay?: WorkerTaskDisplay
   /** Durable inbound spool directory; defaults beside the cursor file. */
   readonly inboundSpoolDir?: string
   /** Conservative sessionWebhook TTL in milliseconds. */
@@ -123,6 +125,12 @@ function progressModeOf(env: Record<string, string | undefined>): TaskProgressMo
   const raw = valueOf(env, 'DINGTALK4DSH_PROGRESS_MODE') ?? 'collapse'
   if (raw === 'collapse' || raw === 'compact' || raw === 'verbose') return raw
   throw new DingTalkConfigError('DINGTALK4DSH_PROGRESS_MODE must be collapse, compact or verbose')
+}
+
+function workerTaskDisplayOf(env: Record<string, string | undefined>): WorkerTaskDisplay {
+  const raw = valueOf(env, 'DINGTALK4DSH_WORKER_TASK_DISPLAY') ?? 'summary-only'
+  if (raw === 'summary-only' || raw === 'visible') return raw
+  throw new DingTalkConfigError('DINGTALK4DSH_WORKER_TASK_DISPLAY must be summary-only or visible')
 }
 
 function absolutePathOf(env: Record<string, string | undefined>, key: string): string | undefined {
@@ -209,6 +217,7 @@ export function loadDingTalkGatewayConfig(
     progressMode: progressModeOf(env),
     progressHistoryLimit,
     progressThrottleMs,
+    workerTaskDisplay: workerTaskDisplayOf(env),
   }
 }
 
@@ -282,5 +291,6 @@ export function safeDingTalkConfigSummary(
     progressMode: config.progressMode ?? 'collapse',
     progressHistoryLimit: config.progressHistoryLimit ?? 50,
     progressThrottleMs: config.progressThrottleMs ?? 500,
+    workerTaskDisplay: config.workerTaskDisplay ?? 'summary-only',
   }
 }

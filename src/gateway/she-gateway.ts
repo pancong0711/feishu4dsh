@@ -36,6 +36,7 @@ import {
   type FeishuRenderPort,
   type SheApprovalActionClient,
   type SheApprovalCardStore,
+  type SheCardTargetStore,
   type SheEventCursorStore,
   type SheRuntimeClient,
   type SheRuntimeStartResult,
@@ -68,6 +69,7 @@ export interface SheGatewayOptions {
   readonly cursorStore?: SheEventCursorStore
   readonly taskFoldStore?: TaskFoldStore
   readonly approvalCardStore?: SheApprovalCardStore
+  readonly cardTargetStore?: SheCardTargetStore
   readonly createApprovalClient?: (config: SheGatewayConfig['she']) => SheApprovalActionClient
 }
 
@@ -219,10 +221,12 @@ export class SheGateway {
       adapter,
       requiredCapabilities: ['text.inbound', 'text.outbound', 'markdown.outbound'],
       progressMode: options.config.progressMode ?? 'collapse',
+      ...(options.config.workerTaskDisplay === undefined ? {} : { workerTaskDisplay: options.config.workerTaskDisplay }),
       ...(options.config.progressHistoryLimit === undefined ? {} : { taskFoldHistoryLimit: options.config.progressHistoryLimit }),
       ...(options.config.progressThrottleMs === undefined ? {} : { taskFoldThrottleMs: options.config.progressThrottleMs }),
       ...(options.taskFoldStore === undefined ? {} : { taskFoldStore: options.taskFoldStore }),
       ...(options.approvalCardStore === undefined ? {} : { approvalCardStore: options.approvalCardStore }),
+      ...(options.cardTargetStore === undefined ? {} : { cardTargetStore: options.cardTargetStore }),
       approvalActions,
       createClient: async config => {
         const client = await createClient(config)
@@ -546,16 +550,36 @@ export class SheGateway {
       && !mayApprove(this.core.authorization, event.operator.openId, true)) {
       return
     }
-    const target = this.runtime.targetForMessage(event.messageId)
-    const chatType = target === undefined
-      ? this.chatKinds.get(event.chatId) ?? 'group'
-      : chatTypeOf(target) ?? this.chatKinds.get(event.chatId) ?? 'group'
+    const target = await this.runtime.targetForMessageDurable(event.messageId)
+    if (target === undefined || chatIdOf(target) !== event.chatId) {
+      const reason = target === undefined
+        ? 'original render target is unavailable'
+        : 'restored target belongs to another chat'
+      this.options.report(
+        `feishu4dsh gateway: card interaction ${interaction.interactionId} rejected: ${reason} (connectorId=${this.options.config.connectorId} messageId=${event.messageId} chatId=${event.chatId})`,
+      )
+      // Safe degradation: answer in the clicked card's own thread anchor and
+      // never forward a chat-level conversation to SHE.
+      await this.core.port.send(
+        event.chatId,
+        { text: this.copy.sheInteractionContextLost },
+        { replyTo: event.messageId, replyInThread: true },
+      ).catch(error => {
+        this.options.report(
+          `feishu4dsh gateway: could not send card-context notice: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
+      return
+    }
+    const chatType = chatTypeOf(target) ?? this.chatKinds.get(event.chatId) ?? 'group'
+    const threadId = target.conversation.threadId ?? target.replyTo?.threadId
     await this.runtime.handleFeishuInteraction({
       senderId: event.operator.openId,
       ...(event.operator.name === undefined ? {} : { senderName: event.operator.name }),
       chatId: event.chatId,
       chatType,
       messageId: event.messageId,
+      ...(threadId === undefined ? {} : { threadId }),
       interactionId: interaction.interactionId,
       values: interaction.values,
     })

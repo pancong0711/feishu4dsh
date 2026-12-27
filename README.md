@@ -116,8 +116,9 @@ feishu4dsh-gateway
 - 普通文本 → SHE `GatewayMessageEvent`，直接进入 SHE；
 - SHE 顶层 `approval` 事件 → 飞书权限/任务执行审批卡；按钮只提交 canonical once option，
   点击后按真实 `feishu:<open_id>` actor 调用 resolve/cancel（配置 HMAC 密钥时签名）；
-- 0.30.1：dsh `0.2.1-rc.2` / `0.3.0-rc.2` 双代适配；依赖 SHE 正式 packages `v0.1.6-packages.1`
-  （`@she/protocol 0.1.4` / `@she/client 0.1.6`），任务身份与 `TaskTerminalEnvelope` helper 由公开协议提供；
+- 0.30.2：dsh `0.2.1-rc.2` / `0.3.0-rc.2` 双代适配；依赖 SHE 正式 packages `v0.1.6-packages.1`
+  （`@she/protocol 0.1.4` / `@she/client 0.1.6`）；飞书话题回复锚点 fail-closed、普通卡片目标持久化、
+  钉钉文本通道节流过程摘要；任务身份与 `TaskTerminalEnvelope` helper 由公开协议提供；
 - 任务目标路由优先 `taskTargets → conversationTargets`，再沿 `parentTaskId/rootTaskId` 继承；
   `topicId` 只作唯一无冲突时的兼容回退，同 topic 多窗口或 PWA/后台事件不会被猜窗发送；
 - 终态正文/状态卡消费 SHE 任务身份与 `TaskTerminalEnvelope`（0.30.1 起委托 pinned `@she/protocol` helper，缺失时同格式降级）；

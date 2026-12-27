@@ -416,7 +416,13 @@ agent prompt；入站资源描述（`downloadCode`）仅写入 0600 spool 以支
 | 消息串到其他飞书话题/窗口 | 0.30.0 之前按全局 `topicTargets[topicId]` 回退，后写窗口覆盖先写 | 升级 connector；日志出现 `ambiguous topic` 时说明同 topic 有多个窗口，connector 已 fail-closed 停止猜窗。核对事件 `connectorId`/`conversationKey` 与任务树 `parentTaskId/rootTaskId` |
 | PWA/后台任务消息出现在飞书窗口 | 旧版把 `topicId` 当路由键 | 0.30.0 起无 `connectorId` 的事件不做 topic 回退；若仍出现，检查是否配置了外部 connector 注入的同 `connectorId` 事件 |
 | Worker 子任务回复未单独出现 | 0.30.0 默认 `workerTaskDisplay=summary-only` | 设计行为：子任务只更新状态卡，正文/artifact 由根任务或 Coordinator 汇总；需显式开启 `workerTaskDisplay: 'visible'` 才带 `Worker: <id>` 单独发送 |
+| 飞书话题回复落入群聊根区 / 日志出现 `feishu_reply_anchor_missing` | 话题 RenderTarget 缺少 `replyTo.messageId`；0.30.2 起 connector 改为 fail-closed | 检查入站消息的 `messageId`/`threadId`、SHE 事件中的 `conversationKey` 与 connector 日志里的 `conversationId/threadId/replyTo.*`；确认升级到 0.30.2+。connector 不会再静默发到根区 |
+| 点击普通卡片提示“SHE 交互上下文已失效” / 日志 `card interaction ... rejected` | 卡片目标未持久化、进程重启且状态目录被清理，或 `chatId` 不匹配 | 保留 `FEISHU4DSH_TASK_STATE_DIR/card-targets/`；让用户重新发送命令生成新卡片。connector 已拒绝把该点击降级为群聊级 SHE 交互 |
+| 钉钉运行期间没有过程消息 | 旧版本或 `DINGTALK4DSH_PROGRESS_MODE=verbose` 之外仍按旧折叠逻辑 | 升级 0.30.2+；默认对 accepted/progress/tool/artifact 发送去重+throttle 摘要。检查 `DINGTALK4DSH_PROGRESS_THROTTLE_MS` 是否过大 |
+| 钉钉过程摘要过多 | 任务事件密集或 `DINGTALK4DSH_PROGRESS_THROTTLE_MS` 过小 | 调大 `DINGTALK4DSH_PROGRESS_THROTTLE_MS`（默认 500）；同一任务按进度签名去重，但多个 Worker 各自产生摘要 |
+| Worker 最终正文/文件未单独出现 | 默认 `workerTaskDisplay=summary-only` | 设计行为：Worker 进度摘要仍会显示并带 `Worker:` 归属，但最终正文/artifact 由根任务/Coordinator 汇总；需显式设置 `FEISHU4DSH_WORKER_TASK_DISPLAY=visible` 或 `DINGTALK4DSH_WORKER_TASK_DISPLAY=visible` |
 | 终态消息没有任务头或标题显示 `未命名任务` | 上游事件缺 `title/seq/terminalEnvelope`，或运行旧 connector | 升级两侧；缺少 `title` 按规范回退 `未命名任务`，缺少 `seq` 显示 `#?`。检查 SHE 任务是否持久化了标题与 seq |
 | 未知 stage 导致任务中断 | 不应发生 | connector 必须原样显示未知 stage；若中断请报 bug |
 | `FEISHU4DSH_PROGRESS_MODE` 启动失败 | 配置值非法 | 只允许 `collapse` / `compact` / `verbose` |
+| `FEISHU4DSH_WORKER_TASK_DISPLAY` / `DINGTALK4DSH_WORKER_TASK_DISPLAY` 启动失败 | 配置值非法 | 只允许 `summary-only` / `visible` |
 

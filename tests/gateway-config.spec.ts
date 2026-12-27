@@ -31,6 +31,7 @@ describe('standalone SHE gateway config', () => {
       FEISHU4DSH_PROGRESS_MODE: 'compact',
       FEISHU4DSH_PROGRESS_HISTORY_LIMIT: '20',
       FEISHU4DSH_PROGRESS_THROTTLE_MS: '750',
+      FEISHU4DSH_WORKER_TASK_DISPLAY: 'visible',
     })
     expect(config).toMatchObject({
       backend: 'she',
@@ -53,6 +54,7 @@ describe('standalone SHE gateway config', () => {
       progressMode: 'compact',
       progressHistoryLimit: 20,
       progressThrottleMs: 750,
+      workerTaskDisplay: 'visible',
       inboundAttachments: {
         maxBytes: 12345,
         maxTotalBytes: 23456,
@@ -94,6 +96,8 @@ describe('standalone SHE gateway config', () => {
       .toThrow('FEISHU4DSH_MAX_INBOUND_ATTACHMENTS must be an integer >= 1')
     expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_PROGRESS_MODE: 'loud' }))
       .toThrow('FEISHU4DSH_PROGRESS_MODE must be collapse, compact or verbose')
+    expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_WORKER_TASK_DISPLAY: 'all' }))
+      .toThrow('FEISHU4DSH_WORKER_TASK_DISPLAY must be summary-only or visible')
     expect(() => loadSheGatewayConfig({ ...base, FEISHU4DSH_TASK_STATE_DIR: 'relative/path' }))
       .toThrow('FEISHU4DSH_TASK_STATE_DIR must be an absolute path')
     expect(() => loadSheGatewayConfig({ ...base, SHE_APPROVAL_ACTOR_SECRET_FILE: 'relative/secret' }))

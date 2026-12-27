@@ -27,6 +27,7 @@ describe('DingTalk connector config', () => {
       DINGTALK4DSH_PROGRESS_MODE: 'compact',
       DINGTALK4DSH_PROGRESS_HISTORY_LIMIT: '25',
       DINGTALK4DSH_PROGRESS_THROTTLE_MS: '750',
+      DINGTALK4DSH_WORKER_TASK_DISPLAY: 'visible',
       DINGTALK4DSH_TASK_STATE_DIR: '/tmp/dingtalk-tasks',
       DINGTALK4DSH_INBOUND_SPOOL_DIR: '/tmp/dingtalk-inbox',
       DINGTALK_SESSION_WEBHOOK_TTL_MS: '120000',
@@ -76,6 +77,7 @@ describe('DingTalk connector config', () => {
       progressMode: 'compact',
       progressHistoryLimit: 25,
       progressThrottleMs: 750,
+      workerTaskDisplay: 'visible',
     })
   })
 
@@ -92,6 +94,11 @@ describe('DingTalk connector config', () => {
       DINGTALK_CLIENT_SECRET: 'secret',
       DINGTALK4DSH_PROGRESS_MODE: 'loud',
     })).toThrow(/PROGRESS_MODE/)
+    expect(() => loadDingTalkGatewayConfig({
+      DINGTALK_CLIENT_ID: 'id',
+      DINGTALK_CLIENT_SECRET: 'secret',
+      DINGTALK4DSH_WORKER_TASK_DISPLAY: 'all',
+    })).toThrow(/WORKER_TASK_DISPLAY/)
     expect(() => loadDingTalkGatewayConfig({
       DINGTALK_CLIENT_ID: 'id',
       DINGTALK_CLIENT_SECRET: 'secret',

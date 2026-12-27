@@ -36,6 +36,7 @@ import type { SheRuntimeStartResult } from '../integrations/she/index.js'
 import { FileSheEventCursorStore } from '../integrations/she/events.js'
 import { FileTaskFoldStore } from '../integrations/she/task-fold.js'
 import { FileSheApprovalCardStore } from '../integrations/she/approval-store.js'
+import { FileSheCardTargetStore } from '../integrations/she/card-target-store.js'
 
 const pluginVersion: string = (createRequire(import.meta.url)('../../package.json') as { version?: string }).version ?? 'unknown'
 
@@ -142,6 +143,7 @@ export async function runSheGateway(
       cursorStore: new FileSheEventCursorStore(config.cursorFile),
       taskFoldStore: new FileTaskFoldStore(config.taskStateDir),
       approvalCardStore: new FileSheApprovalCardStore(join(config.taskStateDir, 'approvals')),
+      cardTargetStore: new FileSheCardTargetStore(join(config.taskStateDir, 'card-targets')),
     })
 
   let statusServer: RunningConnectorStatusServer | undefined

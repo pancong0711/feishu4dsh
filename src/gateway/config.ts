@@ -24,6 +24,7 @@ import {
 import type { FeishuTransportConfig } from '../adapter.js'
 import type { Locale } from '../strings.js'
 import type { TaskProgressMode } from '../integrations/she/task-fold.js'
+import type { WorkerTaskDisplay } from '../integrations/she/runtime.js'
 import {
   DEFAULT_INBOUND_ATTACHMENT_COUNT,
   DEFAULT_INBOUND_ATTACHMENT_LIMITS,
@@ -57,6 +58,7 @@ export interface SheGatewayConfig {
   readonly progressMode?: TaskProgressMode
   readonly progressHistoryLimit?: number
   readonly progressThrottleMs?: number
+  readonly workerTaskDisplay?: WorkerTaskDisplay
   /** Optional loopback-only HTTP health endpoint. */
   readonly healthPort?: number
   /**
@@ -120,6 +122,12 @@ function progressModeOf(env: Record<string, string | undefined>): TaskProgressMo
   const raw = valueOf(env, 'FEISHU4DSH_PROGRESS_MODE') ?? 'collapse'
   if (raw === 'collapse' || raw === 'compact' || raw === 'verbose') return raw
   throw new SheGatewayConfigError('FEISHU4DSH_PROGRESS_MODE must be collapse, compact or verbose')
+}
+
+function workerTaskDisplayOf(env: Record<string, string | undefined>): WorkerTaskDisplay {
+  const raw = valueOf(env, 'FEISHU4DSH_WORKER_TASK_DISPLAY') ?? 'summary-only'
+  if (raw === 'summary-only' || raw === 'visible') return raw
+  throw new SheGatewayConfigError('FEISHU4DSH_WORKER_TASK_DISPLAY must be summary-only or visible')
 }
 
 function localeOf(env: Record<string, string | undefined>): Locale {
@@ -227,6 +235,7 @@ export function loadSheGatewayConfig(
     progressMode: progressModeOf(env),
     progressHistoryLimit,
     progressThrottleMs,
+    workerTaskDisplay: workerTaskDisplayOf(env),
     ...(healthPort === undefined ? {} : { healthPort }),
     inboundAttachments,
   }

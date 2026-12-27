@@ -2,8 +2,8 @@
   "schema": 1,
   "connector": {
     "name": "feishu4dsh",
-    "version": "0.30.1",
-    "releaseTag": "connector-v0.30.1",
+    "version": "0.30.2",
+    "releaseTag": "connector-v0.30.2",
     "gatewayProtocol": "gateway.v1",
     "node": "^22.19.0 || >=24.0.0"
   },
@@ -57,12 +57,25 @@
   },
   "matrix": [
     {
-      "connector": "0.30.1",
+      "connector": "0.30.2",
       "sheClient": "0.1.6",
       "sheProtocol": "0.1.4",
       "gatewayProtocol": "gateway.v1",
       "shePackagesRelease": "v0.1.6-packages.1",
       "status": "current",
+      "packaging": "lib-included; basename-only-checksums",
+      "dshHosts": "0.2.1-rc.2 and 0.3.0-rc.2 (boot-smoke gated)",
+      "taskRouting": "taskTargets -> conversationTargets -> task-tree -> unique conflict-free topic fallback",
+      "terminalRendering": "pinned @she/protocol 0.1.4 canonical TaskTerminalEnvelope helpers; full taskId cards; Worker summary-only by default",
+      "channelReliability": "Feishu thread reply anchors fail-closed; durable ordinary-card target recovery; DingTalk throttled progress summaries; Worker display config"
+    },
+    {
+      "connector": "0.30.1",
+      "sheClient": "0.1.6",
+      "sheProtocol": "0.1.4",
+      "gatewayProtocol": "gateway.v1",
+      "shePackagesRelease": "v0.1.6-packages.1",
+      "status": "superseded",
       "packaging": "lib-included; basename-only-checksums",
       "dshHosts": "0.2.1-rc.2 and 0.3.0-rc.2 (boot-smoke gated)",
       "taskRouting": "taskTargets -> conversationTargets -> task-tree -> unique conflict-free topic fallback",

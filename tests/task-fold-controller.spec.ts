@@ -216,7 +216,7 @@ describe('task fold restart idempotency', () => {
 
 
 describe('task fold controller without status update capability', () => {
-  it('suppresses intermediate status messages and sends only one terminal summary', async () => {
+  it('emits an initial summary and a terminal summary for text-only channels', async () => {
     const statuses: TaskProgressView[] = []
     const finals: string[] = []
     const controller = new TaskFoldController({
@@ -237,13 +237,49 @@ describe('task fold controller without status update capability', () => {
       maxStatusAttempts: 1,
     })
     await controller.accept(events[0]!, target)
+    expect(statuses).toHaveLength(1)
+    expect(statuses[0]?.status).toBe('accepted')
     await controller.accept(events[1]!, target)
     await controller.accept(events[2]!, target)
-    expect(statuses).toHaveLength(0)
-    await controller.accept(completedEvent!, target)
+    // The mid-task summary is coalesced behind the throttle timer, not sent
+    // as a burst for every event.
     expect(statuses).toHaveLength(1)
-    expect(statuses[0]?.status).toBe('completed')
+    await controller.accept(completedEvent!, target)
+    expect(statuses).toHaveLength(2)
+    expect(statuses[1]?.status).toBe('completed')
     expect(finals).toHaveLength(1)
+    await controller.stop()
+  })
+
+  it('sends a throttled mid-task summary when progress and tool events change', async () => {
+    const statuses: TaskProgressView[] = []
+    const controller = new TaskFoldController({
+      store: new MemoryTaskFoldStore(),
+      renderer: {
+        canUpdateStatus: false,
+        async renderStatus(_target, view) {
+          statuses.push(view)
+        },
+        async renderFinalText() {},
+        async renderFinalArtifact() {},
+        async renderImmediate() {},
+      },
+      mode: 'collapse',
+      throttleMs: 1,
+      maxStatusAttempts: 1,
+    })
+    await controller.accept(events[0]!, target)
+    expect(statuses).toHaveLength(1)
+    await controller.accept(events[1]!, target)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    expect(statuses).toHaveLength(2)
+    expect(statuses[1]?.status).toBe('running')
+    expect(statuses[1]?.currentStage).toBe('Executing')
+
+    await controller.accept(events[3]!, target)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    expect(statuses).toHaveLength(3)
+    expect(statuses[2]?.history.at(-1)?.text).toContain('shell')
     await controller.stop()
   })
 })

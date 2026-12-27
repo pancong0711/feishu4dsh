@@ -148,3 +148,16 @@ export function taskProgressFallbackText(view: TaskProgressView): string {
     ...(view.latestError === undefined ? [] : [`错误：${view.latestError.message}`]),
   ].join(' · ')
 }
+
+/**
+ * Concise mid-task text for text-only channels (DingTalk). Unlike the terminal
+ * fallback, it includes the most recent observable step (progress/tool/artifact)
+ * so a long-running task does not stay silent until completion.
+ */
+export function taskProgressNoticeText(view: TaskProgressView): string {
+  const base = taskProgressFallbackText(view)
+  if (terminalStatus(view.status) || view.status === 'needs_attention') return base
+  const latest = view.history[view.history.length - 1]
+  if (latest === undefined || latest.text === '') return base
+  return `${base} · 最近：${latest.text}`
+}

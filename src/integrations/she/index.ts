@@ -153,6 +153,15 @@ export {
   FileSheApprovalCardStore,
   MemorySheApprovalCardStore,
 } from './approval-store.js'
+
+export {
+  FileSheCardTargetStore,
+  MemorySheCardTargetStore,
+} from './card-target-store.js'
+export type {
+  SheCardTargetRecord,
+  SheCardTargetStore,
+} from './card-target-store.js'
 export type {
   SheApprovalCardRecord,
   SheApprovalCardStore,

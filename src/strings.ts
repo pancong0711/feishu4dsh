@@ -279,6 +279,8 @@ export interface Strings {
   menuExpired: string
   /** R34: the card's menu is gone entirely (replaced, dropped, or a restart). */
   menuGone: string
+  /** SHE card click whose original thread target could not be restored. */
+  sheInteractionContextLost: string
   menuWrongChat: string
   menuWsSettledTitle: string
   menuModelSettledTitle: string
@@ -630,6 +632,7 @@ const zhCN: Strings = {
   menuPageOf: (page, total) => `${page} / ${total} 页`,
   menuExpired: '该菜单已失效，请重新发送对应命令打开。',
   menuGone: '这张卡片已失效，请重新执行对应命令获取新卡片。',
+  sheInteractionContextLost: 'SHE 交互上下文已失效（卡片可能来自旧会话或状态未持久化）；请重新发送消息后再试。',
   menuWrongChat: '此菜单仅可在原会话中操作',
   menuWsSettledTitle: '✅ 已切换工作区',
   menuModelSettledTitle: '✅ 已切换模型',
@@ -906,6 +909,7 @@ const enUS: Strings = {
   menuPageOf: (page, total) => `Page ${page} / ${total}`,
   menuExpired: 'This menu has expired — send the command again.',
   menuGone: 'This card is no longer active — run the command again to get a fresh one.',
+  sheInteractionContextLost: 'This SHE card interaction context is no longer available (the card may be from an older session); please send the message again.',
   menuWrongChat: 'This menu only works in its original chat',
   menuWsSettledTitle: '✅ Workspace switched',
   menuModelSettledTitle: '✅ Model switched',

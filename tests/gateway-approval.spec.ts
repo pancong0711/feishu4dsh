@@ -120,6 +120,30 @@ describe('standalone SHE file approval', () => {
     instance.dispose()
   })
 
+  it('fails closed for a thread target without a reply message anchor', async () => {
+    const output = fakePort()
+    const instance = broker(output)
+    const threadTarget: RenderTarget = {
+      conversation: {
+        id: 'oc_group:omt_1',
+        kind: 'thread',
+        parentId: 'oc_group',
+        threadId: 'omt_1',
+        extensions: { feishu: { chatId: 'oc_group', chatType: 'group' } },
+      },
+      replyTo: { threadId: 'omt_1' },
+    }
+    await expect(instance.deliver(
+      threadTarget,
+      { id: 'a1', fileName: 'report.md', bytes: 6 },
+      Buffer.from('report'),
+      'done',
+      'never',
+    )).rejects.toMatchObject({ code: 'feishu_reply_anchor_missing' })
+    expect(output.sent).toEqual([])
+    instance.dispose()
+  })
+
   it('rejects oversized artifacts before asking for approval', async () => {
     const output = fakePort()
     const instance = broker(output, { maxBytes: 3 })

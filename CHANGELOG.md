@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.30.2 (2026-12-27)
+
+**飞书话题/普通卡片可靠性修复 + 钉钉过程摘要**
+
+- **飞书话题出站锚点 fail-closed**：
+  - 话题目标（`conversation.kind=thread` 或带 `threadId`）缺少 `replyTo.messageId` 时不再静默发到群聊根区，改为抛出 `feishu_reply_anchor_missing` 并输出完整目标诊断；
+  - 渲染失败统一附加 `eventId/taskId/connectorId/principalId/conversationKey/conversationId/conversationKind/threadId/replyTo.*` 上下文；
+  - 覆盖文本、卡片、状态卡、终态文件与审批卡发送路径。
+- **普通卡片目标持久化**：
+  - 新增 `SheCardTargetStore`（Memory/File，0600 原子写），持久化 `messageId → RenderTarget`；
+  - 卡片重启或 512 条内存缓存淘汰后仍可恢复原话题目标；`renderImmediate` 表单卡片与首次状态卡也纳入记录；
+  - 普通卡片点击恢复后校验 `chatId`，目标不可用或 chat 不匹配时拒绝向 SHE 提交群聊级 interaction，仅在点击卡片自身锚点做安全提示。
+- **钉钉文本通道过程摘要**：
+  - `TaskFoldController` 在 `canUpdateStatus=false` 时按进度签名去重并经 throttle 发送中途摘要，不再等全部 Worker 完成才有反馈；
+  - 摘要带任务身份与最近 progress/tool/artifact 步骤；Worker 进度带 `Worker: <sourceAgentId> · ` 归属，最终正文/文件仍遵守 `workerTaskDisplay`；
+  - 关闭时仅 flush 待发送计时器，避免重复发送已交付的终态文本。
+- **配置**：新增 `FEISHU4DSH_WORKER_TASK_DISPLAY` / `DINGTALK4DSH_WORKER_TASK_DISPLAY`（`summary-only` / `visible`，默认 `summary-only`）。
+- 依赖保持 SHE packages `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`）。
+- 验证：`tsc -b` ✓；Vitest **66 files / 685 tests** ✓；去敏快照门禁通过。
+
 ## 0.30.1 (2026-12-25)
 
 **SHE packages v0.1.6 收口 + Task Origin / artifact 身份加固**

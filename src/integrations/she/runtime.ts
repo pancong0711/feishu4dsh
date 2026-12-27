@@ -36,6 +36,10 @@ import {
   type SheApprovalCardStore,
 } from './approval-store.js'
 import {
+  MemorySheCardTargetStore,
+  type SheCardTargetStore,
+} from './card-target-store.js'
+import {
   approvalStatusRank,
   type SheAnyApprovalView,
   type SheApprovalStatus,
@@ -93,6 +97,9 @@ import {
   optionalSequence,
   optionalString,
 } from './protocol-compat.js'
+
+/** Worker subtask terminal/visibility policy. */
+export type WorkerTaskDisplay = 'summary-only' | 'visible'
 
 /** Full public SHE client surface consumed by the runtime. */
 export interface SheRuntimeClient extends SheProbeClient {
@@ -157,13 +164,15 @@ export interface SheIntegrationRuntimeOptions {
    * standalone Worker final text/artifacts so only the root/Coordinator reply
    * reaches the user. `visible` adds explicit Worker attribution instead.
    */
-  readonly workerTaskDisplay?: 'summary-only' | 'visible'
+  readonly workerTaskDisplay?: WorkerTaskDisplay
   /** Durable task fold state; defaults to in-memory for tests. */
   readonly taskFoldStore?: TaskFoldStore
   readonly taskFoldHistoryLimit?: number
   readonly taskFoldThrottleMs?: number
   /** Durable approvalId→Feishu message mapping; defaults to in-memory. */
   readonly approvalCardStore?: SheApprovalCardStore
+  /** Durable rendered card messageId→RenderTarget mapping; defaults to in-memory. */
+  readonly cardTargetStore?: SheCardTargetStore
   /** Public approval resolve/cancel API; absent disables interactive actions. */
   readonly approvalActions?: SheApprovalActionClient
   /** How long an unroutable approval event waits for a task/topic mapping. */
@@ -456,6 +465,53 @@ function errorIntent(requestId: string, error: unknown): {
   }
 }
 
+interface RenderDiagnosticContext {
+  readonly eventId?: string
+  readonly taskId?: string
+  readonly connectorId?: string
+  readonly principalId?: string
+  readonly conversationKey?: string
+}
+
+/** Append task/target context to a render failure without dropping its code. */
+function renderErrorWithContext(
+  error: unknown,
+  target: RenderTarget,
+  context: RenderDiagnosticContext = {},
+): Error {
+  const base = error instanceof Error ? error : new Error(String(error))
+  const detail = [
+    `eventId=${context.eventId ?? '-'}`,
+    `taskId=${context.taskId ?? '-'}`,
+    `connectorId=${context.connectorId ?? '-'}`,
+    `principalId=${context.principalId ?? '-'}`,
+    `conversationKey=${context.conversationKey ?? '-'}`,
+    `conversationId=${target.conversation.id}`,
+    `conversationKind=${target.conversation.kind}`,
+    `conversationThreadId=${target.conversation.threadId ?? target.replyTo?.threadId ?? '-'}`,
+    `replyTo.messageId=${target.replyTo?.messageId ?? '-'}`,
+    `replyTo.threadId=${target.replyTo?.threadId ?? '-'}`,
+  ].join(' ')
+  const wrapped = new Error(`${base.message} (${detail})`, { cause: error })
+  wrapped.name = base.name
+  const code = typeof error === 'object' && error !== null
+    ? (error as { code?: unknown }).code
+    : undefined
+  if (typeof code === 'string') (wrapped as Error & { code?: string }).code = code
+  return wrapped
+}
+
+function renderContextOfTaskEvent(event: SheTaskEvent): RenderDiagnosticContext {
+  const context = taskTargetContext(event)
+  return {
+    eventId: event.eventId,
+    taskId: event.taskId,
+    ...(context.connectorId === undefined ? {} : { connectorId: context.connectorId }),
+    ...(context.principalId === undefined ? {} : { principalId: context.principalId }),
+    ...(context.conversationKey === undefined ? {} : { conversationKey: context.conversationKey }),
+  }
+}
+
 /**
  * Lifecycle owner for one SHE connection.
  *
@@ -496,10 +552,11 @@ export class SheIntegrationRuntime {
   private readonly pendingApprovalEvents = new Map<string, PendingApprovalEvent>()
   private readonly approvalActionsInFlight = new Set<string>()
   private readonly approvalCardStore: SheApprovalCardStore
+  private readonly cardTargetStore: SheCardTargetStore
   private readonly pendingApprovalEventTtlMs: number
   private readonly pendingApprovalEventLimit: number
   private readonly progressMode: TaskProgressMode
-  private readonly workerTaskDisplay: 'summary-only' | 'visible'
+  private readonly workerTaskDisplay: WorkerTaskDisplay
   private readonly foldController: TaskFoldController | undefined
 
   constructor(private readonly options: SheIntegrationRuntimeOptions) {
@@ -507,6 +564,7 @@ export class SheIntegrationRuntime {
     this.pendingTaskEventTtlMs = options.pendingTaskEventTtlMs ?? 30_000
     this.pendingTaskEventLimit = options.pendingTaskEventLimit ?? 256
     this.approvalCardStore = options.approvalCardStore ?? new MemorySheApprovalCardStore()
+    this.cardTargetStore = options.cardTargetStore ?? new MemorySheCardTargetStore()
     this.pendingApprovalEventTtlMs = options.approvalEventTtlMs ?? 30_000
     this.pendingApprovalEventLimit = options.approvalEventLimit ?? 256
     this.progressMode = options.progressMode ?? 'collapse'
@@ -518,16 +576,38 @@ export class SheIntegrationRuntime {
           if (this.options.adapter.renderTaskProgress === undefined) {
             throw new Error('adapter does not implement task progress rendering')
           }
-          return await this.options.adapter.renderTaskProgress(target, view, mode, messageId)
+          try {
+            const receipt = await this.options.adapter.renderTaskProgress(target, view, mode, messageId)
+            if (messageId === undefined && receipt.messageId !== undefined) {
+              await this.rememberCardTarget(receipt.messageId, target)
+            }
+            return receipt
+          } catch (error) {
+            throw renderErrorWithContext(error, target, {
+              taskId: view.taskId,
+              ...(view.connectorId === undefined ? {} : { connectorId: view.connectorId }),
+              ...(view.principalId === undefined ? {} : { principalId: view.principalId }),
+              ...(view.conversationKey === undefined ? {} : { conversationKey: view.conversationKey }),
+            })
+          }
         },
         renderFallbackStatus: async (target, view) => {
-          await this.options.adapter.render(target, {
-            kind: 'text',
-            renderId: `task:${view.taskId}:status-fallback`,
-            sequence: view.lastSequence,
-            format: 'plain',
-            text: taskProgressFallbackText(view),
-          })
+          try {
+            await this.options.adapter.render(target, {
+              kind: 'text',
+              renderId: `task:${view.taskId}:status-fallback`,
+              sequence: view.lastSequence,
+              format: 'plain',
+              text: taskProgressFallbackText(view),
+            })
+          } catch (error) {
+            throw renderErrorWithContext(error, target, {
+              taskId: view.taskId,
+              ...(view.connectorId === undefined ? {} : { connectorId: view.connectorId }),
+              ...(view.principalId === undefined ? {} : { principalId: view.principalId }),
+              ...(view.conversationKey === undefined ? {} : { conversationKey: view.conversationKey }),
+            })
+          }
         },
         renderFinalText: async (target, text, state) => {
           const worker = isWorkerTaskIdentity(state)
@@ -538,32 +618,53 @@ export class SheIntegrationRuntime {
             text,
             worker ? { workerAgentId: state.sourceAgentId ?? 'worker' } : {},
           )
-          await this.options.adapter.render(target, {
-            kind: 'text',
-            renderId: `task:${state.taskId}:final-text`,
-            sequence: state.lastSequence,
-            format: 'markdown',
-            text: renderedText,
-          })
+          try {
+            await this.options.adapter.render(target, {
+              kind: 'text',
+              renderId: `task:${state.taskId}:final-text`,
+              sequence: state.lastSequence,
+              format: 'markdown',
+              text: renderedText,
+            })
+          } catch (error) {
+            throw renderErrorWithContext(error, target, {
+              taskId: state.taskId,
+              ...(state.connectorId === undefined ? {} : { connectorId: state.connectorId }),
+              ...(state.principalId === undefined ? {} : { principalId: state.principalId }),
+              ...(state.conversationKey === undefined ? {} : { conversationKey: state.conversationKey }),
+            })
+          }
         },
         renderFinalArtifact: async (target, delivery, state) => {
           const worker = isWorkerTaskIdentity(state)
           if (worker && this.workerTaskDisplay !== 'visible') return
           const baseCaption = delivery.artifact.caption ?? delivery.artifact.fileName
-          await this.options.adapter.render(target, {
-            kind: 'file',
-            renderId: `task:${delivery.eventId}:artifact`,
-            sequence: delivery.sequence,
-            artifact: delivery.artifact,
-            caption: worker
-              ? `Worker: ${state.sourceAgentId ?? 'worker'} · ${baseCaption}`
-              : baseCaption,
-            approval: 'channel-policy',
-          })
+          try {
+            await this.options.adapter.render(target, {
+              kind: 'file',
+              renderId: `task:${delivery.eventId}:artifact`,
+              sequence: delivery.sequence,
+              artifact: delivery.artifact,
+              caption: worker
+                ? `Worker: ${state.sourceAgentId ?? 'worker'} · ${baseCaption}`
+                : baseCaption,
+              approval: 'channel-policy',
+            })
+          } catch (error) {
+            throw renderErrorWithContext(error, target, {
+              eventId: delivery.eventId,
+              taskId: state.taskId,
+              ...(state.connectorId === undefined ? {} : { connectorId: state.connectorId }),
+              ...(state.principalId === undefined ? {} : { principalId: state.principalId }),
+              ...(state.conversationKey === undefined ? {} : { conversationKey: state.conversationKey }),
+            })
+          }
         },
         renderImmediate: async (event, target) => {
           const intent = renderTaskEvent(event as unknown as GatewayTaskEvent)
-          if (intent !== undefined) await this.options.adapter.render(target, intent)
+          if (intent !== undefined) {
+            await this.renderAndRemember(target, intent, renderContextOfTaskEvent(event))
+          }
         },
       }
       this.foldController = new TaskFoldController({
@@ -740,9 +841,32 @@ export class SheIntegrationRuntime {
     return true
   }
 
-  /** Original target for a rendered card, when this runtime sent it. */
+  /** Original target for a rendered card, when still in the process cache. */
   targetForMessage(messageId: string | undefined): RenderTarget | undefined {
     return messageId === undefined ? undefined : this.renderedTargets.get(messageId)
+  }
+
+  /**
+   * Resolve an ordinary card's original target across process-local cache
+   * eviction and connector restarts. Missing records stay undefined so the
+   * caller can fail closed instead of degrading to a chat-level target.
+   */
+  async targetForMessageDurable(messageId: string | undefined): Promise<RenderTarget | undefined> {
+    if (messageId === undefined) return undefined
+    const cached = this.renderedTargets.get(messageId)
+    if (cached !== undefined) return cached
+    let record
+    try {
+      record = await this.cardTargetStore.load(messageId)
+    } catch (error) {
+      this.options.onError?.(new Error(
+        `failed to load rendered card target for ${messageId}: ${error instanceof Error ? error.message : String(error)}`,
+      ))
+      return undefined
+    }
+    if (record === undefined) return undefined
+    this.rememberRenderedTarget(messageId, record.target)
+    return record.target
   }
 
   /**
@@ -760,12 +884,7 @@ export class SheIntegrationRuntime {
     if (messageId !== undefined && record.messageId !== messageId) return undefined
     this.approvalCards.set(approvalId, record)
     if (record.messageId !== undefined) {
-      this.renderedTargets.set(record.messageId, record.target)
-      while (this.renderedTargets.size > 512) {
-        const oldest = this.renderedTargets.keys().next()
-        if (oldest.done === true) break
-        this.renderedTargets.delete(oldest.value)
-      }
+      this.rememberRenderedTarget(record.messageId, record.target)
     }
     return record.target
   }
@@ -1114,24 +1233,32 @@ export class SheIntegrationRuntime {
     options: SheApprovalRenderOptions,
   ): Promise<SheApprovalCardRecord> {
     let receipt: { readonly messageId?: string } | undefined
-    if (this.options.adapter.renderApproval !== undefined) {
-      receipt = await this.options.adapter.renderApproval(target, approval, options)
-    } else if (options.messageId === undefined) {
-      const rendered = await this.options.adapter.render(target, {
-        kind: 'text',
-        renderId: `approval:${approval.request.approvalId}`,
-        sequence: options.sequence,
-        format: 'markdown',
-        text: [
-          `SHE approval ${approval.request.approvalId}`,
-          approval.request.kind,
-          approval.request.summary,
-          approval.status,
-        ].join(' · '),
-      })
-      receipt = { ...(rendered.messageId === undefined ? {} : { messageId: rendered.messageId }) }
-    } else {
-      receipt = { messageId: options.messageId }
+    const renderContext = {
+      eventId: options.eventId,
+      ...(approval.request.context?.taskId === undefined ? {} : { taskId: approval.request.context.taskId }),
+    }
+    try {
+      if (this.options.adapter.renderApproval !== undefined) {
+        receipt = await this.options.adapter.renderApproval(target, approval, options)
+      } else if (options.messageId === undefined) {
+        const rendered = await this.options.adapter.render(target, {
+          kind: 'text',
+          renderId: `approval:${approval.request.approvalId}`,
+          sequence: options.sequence,
+          format: 'markdown',
+          text: [
+            `SHE approval ${approval.request.approvalId}`,
+            approval.request.kind,
+            approval.request.summary,
+            approval.status,
+          ].join(' · '),
+        })
+        receipt = { ...(rendered.messageId === undefined ? {} : { messageId: rendered.messageId }) }
+      } else {
+        receipt = { messageId: options.messageId }
+      }
+    } catch (error) {
+      throw renderErrorWithContext(error, target, renderContext)
     }
     const messageId = options.messageId ?? receipt?.messageId
     const record: SheApprovalCardRecord = {
@@ -1161,14 +1288,7 @@ export class SheIntegrationRuntime {
         `failed to persist approval card mapping for ${stored.approvalId}: ${error instanceof Error ? error.message : String(error)}`,
       ))
     }
-    if (messageId !== undefined) {
-      this.renderedTargets.set(messageId, target)
-      while (this.renderedTargets.size > 512) {
-        const oldest = this.renderedTargets.keys().next()
-        if (oldest.done === true) break
-        this.renderedTargets.delete(oldest.value)
-      }
-    }
+    if (messageId !== undefined) this.rememberRenderedTarget(messageId, target)
     return stored
   }
 
@@ -1366,6 +1486,7 @@ export class SheIntegrationRuntime {
    */
   private async renderVerboseTaskEventForTarget(event: SheTaskEvent, target: RenderTarget): Promise<void> {
     const worker = workerEventIdentity(event)
+    const renderContext = renderContextOfTaskEvent(event)
     if (event.type === 'artifact.created') {
       if (!(worker.worker && this.workerTaskDisplay !== 'visible')
         && !this.deliveredArtifacts.has(event.artifact.id)) {
@@ -1379,7 +1500,7 @@ export class SheIntegrationRuntime {
             ? `Worker: ${worker.sourceAgentId ?? 'worker'} · ${baseCaption}`
             : baseCaption,
           approval: 'channel-policy',
-        })
+        }, renderContext)
       }
     } else if (event.type === 'task.completed' || event.type === 'task.failed') {
       if (!(worker.worker && this.workerTaskDisplay !== 'visible')) {
@@ -1399,11 +1520,11 @@ export class SheIntegrationRuntime {
           sequence: event.sequence,
           format: 'markdown',
           text,
-        })
+        }, renderContext)
       }
     } else {
       const intent = renderTaskEvent(event as unknown as GatewayTaskEvent)
-      if (intent !== undefined) await this.renderAndRemember(target, intent)
+      if (intent !== undefined) await this.renderAndRemember(target, intent, renderContext)
     }
     await this.options.adapter.onTaskEvent?.(event as unknown as GatewayTaskEvent)
   }
@@ -1540,8 +1661,44 @@ export class SheIntegrationRuntime {
     }
   }
 
-  private async renderAndRemember(target: RenderTarget, intent: RenderIntent): Promise<void> {
-    const receipt = await this.options.adapter.render(target, intent)
+  private rememberRenderedTarget(messageId: string, target: RenderTarget): void {
+    this.renderedTargets.delete(messageId)
+    this.renderedTargets.set(messageId, target)
+    while (this.renderedTargets.size > 512) {
+      const oldest = this.renderedTargets.keys().next()
+      if (oldest.done === true) break
+      this.renderedTargets.delete(oldest.value)
+    }
+  }
+
+  /** Persist a card target; persistence failure must not turn into a chat-root send. */
+  private async rememberCardTarget(messageId: string, target: RenderTarget): Promise<void> {
+    this.rememberRenderedTarget(messageId, target)
+    try {
+      await this.cardTargetStore.save({
+        schema: 1,
+        messageId,
+        target,
+        updatedAt: Date.now(),
+      })
+    } catch (error) {
+      this.options.onError?.(new Error(
+        `failed to persist rendered card target for ${messageId}: ${error instanceof Error ? error.message : String(error)}`,
+      ))
+    }
+  }
+
+  private async renderAndRemember(
+    target: RenderTarget,
+    intent: RenderIntent,
+    context?: RenderDiagnosticContext,
+  ): Promise<void> {
+    let receipt
+    try {
+      receipt = await this.options.adapter.render(target, intent)
+    } catch (error) {
+      throw renderErrorWithContext(error, target, context)
+    }
     if (intent.kind === 'file') {
       this.deliveredArtifacts.add(intent.artifact.id)
       while (this.deliveredArtifacts.size > 512) {
@@ -1551,11 +1708,10 @@ export class SheIntegrationRuntime {
       }
     }
     if (receipt.messageId === undefined) return
-    this.renderedTargets.set(receipt.messageId, target)
-    while (this.renderedTargets.size > 512) {
-      const oldest = this.renderedTargets.keys().next()
-      if (oldest.done === true) break
-      this.renderedTargets.delete(oldest.value)
+    if (intent.kind === 'card' || intent.kind === 'form' || intent.kind === 'approval') {
+      await this.rememberCardTarget(receipt.messageId, target)
+    } else {
+      this.rememberRenderedTarget(receipt.messageId, target)
     }
   }
 }

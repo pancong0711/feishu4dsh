@@ -22,8 +22,8 @@ import type {
   SheRenderReceipt,
 } from '../../integrations/she/adapter.js'
 import type { ConnectorCapability } from '../../connector/capabilities.js'
-import { taskProgressFallbackText } from '../../integrations/she/task-progress-card.js'
-import type { TaskProgressMode, TaskProgressView } from '../../integrations/she/task-fold.js'
+import { taskProgressFallbackText, taskProgressNoticeText } from '../../integrations/she/task-progress-card.js'
+import { isWorkerTaskIdentity, type TaskProgressMode, type TaskProgressView } from '../../integrations/she/task-fold.js'
 import { renderIntentAsText } from '../../integrations/she/text-render.js'
 import {
   commandInvocationFromDingTalk,
@@ -191,20 +191,31 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
   }
 
   /**
-   * Text-only task progress fallback.
+   * Text-only task progress output.
    *
-   * The shared fold controller calls this only for terminal / needs_attention
-   * states when `canUpdateTaskProgress=false`; intermediate events remain in
-   * memory instead of becoming individual chat messages.
+   * DingTalk cannot patch a status card, so the shared fold controller sends
+   * throttled mid-task summaries here (a terminal fallback for completed
+   * tasks). Each summary keeps task identity, current status and the latest
+   * observable step; Worker tasks carry explicit attribution while final
+   * Worker text/files still obey `workerTaskDisplay`.
    */
   async renderTaskProgress(
     target: RenderTarget,
     view: TaskProgressView,
     _mode: Exclude<TaskProgressMode, 'verbose'>,
   ): Promise<SheRenderReceipt> {
+    const terminal = view.status === 'completed'
+      || view.status === 'failed'
+      || view.status === 'cancelled'
+      || view.status === 'interrupted'
+      || view.status === 'needs_attention'
+    const base = terminal ? taskProgressFallbackText(view) : taskProgressNoticeText(view)
+    const text = isWorkerTaskIdentity(view)
+      ? `Worker: ${view.sourceAgentId ?? 'worker'} · ${base}`
+      : base
     const delivered = await this.options.port.sendText(
       sendTargetOf(target),
-      taskProgressFallbackText(view),
+      text,
       false,
     )
     return {

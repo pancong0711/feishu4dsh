@@ -133,6 +133,7 @@ export class DingTalkSheGateway {
       },
       requiredCapabilities: ['text.inbound', 'text.outbound', 'markdown.outbound'],
       progressMode: options.config.progressMode ?? 'collapse',
+      ...(options.config.workerTaskDisplay === undefined ? {} : { workerTaskDisplay: options.config.workerTaskDisplay }),
       ...(options.config.progressHistoryLimit === undefined ? {} : { taskFoldHistoryLimit: options.config.progressHistoryLimit }),
       ...(options.config.progressThrottleMs === undefined ? {} : { taskFoldThrottleMs: options.config.progressThrottleMs }),
       ...(options.cursorStore === undefined ? {} : { cursorStore: options.cursorStore }),

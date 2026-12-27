@@ -17,7 +17,9 @@ import {
 } from '@she/protocol'
 import {
   FeishuSheAdapter,
+  MemorySheCardTargetStore,
   SheIntegrationRuntime,
+  commandInvocationFromFeishu,
   type FeishuRenderPort,
   type SheRuntimeClient,
 } from '../src/integrations/she/index.js'
@@ -118,6 +120,44 @@ const baseConfig = {
 }
 
 describe('SHE integration runtime', () => {
+  it('restores a rendered card target from durable storage after the 512-entry memory cache evicts it', async () => {
+    const port = renderPort()
+    const cardTargetStore = new MemorySheCardTargetStore()
+    const runtime = new SheIntegrationRuntime({
+      config: baseConfig,
+      adapter: new FeishuSheAdapter({ version: 'test', port }),
+      cardTargetStore,
+      createClient: async () => fakeClient({
+        command: async command => ({
+          accepted: true,
+          requestId: command.requestId,
+          taskId: 'task-card-cache',
+          topicId: 'topic-card-cache',
+          commandResult: { renderIntents: [GATEWAY_V1_FIXTURES.renderIntents[1]!] },
+        }),
+      }),
+    })
+    await expect(runtime.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    const event = commandInvocationFromFeishu({
+      senderId: 'u1',
+      chatId: 'c1',
+      chatType: 'group',
+      messageId: 'm-anchor',
+      threadId: 't1',
+      rawCommand: '/status',
+      requestId: 'req-card-cache',
+    })
+    for (let index = 0; index < 513; index += 1) {
+      await runtime.dispatchInbound(event)
+    }
+    expect(runtime.targetForMessage('card-1')).toBeUndefined()
+    await expect(runtime.targetForMessageDurable('card-1')).resolves.toMatchObject({
+      conversation: { id: 'c1:t1', kind: 'thread', parentId: 'c1', threadId: 't1' },
+      replyTo: { messageId: 'm-anchor', threadId: 't1' },
+    })
+    await runtime.stop()
+  })
+
   it('stays disabled by default and never creates a client', async () => {
     let created = 0
     const runtime = new SheIntegrationRuntime({
