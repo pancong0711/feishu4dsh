@@ -30,6 +30,17 @@ export interface SheGatewayInboundSink {
   onInbound(event: GatewayInboundEvent): Promise<void | boolean>
 }
 
+/** User-visible receipt for one accepted ordinary message. */
+export interface SheAcceptedReceipt {
+  readonly mode: 'card' | 'text'
+  readonly messageId?: string
+}
+
+export interface SheAcceptedReceiptInput {
+  readonly requestId: string
+  readonly taskId: string
+}
+
 /** Delivery receipt for one rendered intent. */
 export interface SheRenderReceipt {
   readonly renderId: string
@@ -58,6 +69,11 @@ export interface SheGatewayAdapter {
   ): Promise<SheRenderReceipt>
   /** True when renderTaskProgress can patch an existing status message. */
   readonly canUpdateTaskProgress?: boolean
+  /** Optional immediate 'message arrived' receipt after SHE accepts a message. */
+  renderAcceptedReceipt?(
+    target: RenderTarget,
+    receipt: SheAcceptedReceiptInput,
+  ): Promise<SheAcceptedReceipt | void>
   /** Optional platform-specific task status card (Feishu implements this). */
   renderTaskProgress?(
     target: RenderTarget,

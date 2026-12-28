@@ -20,10 +20,10 @@ describe('connector release compatibility declaration', () => {
       connector: { version: string; releaseTag: string; gatewayProtocol: string }
       dependencies: Record<string, { version: string; pin: string; sha256: string }>
     }
-    expect(pkg.version).toBe('0.30.2')
+    expect(pkg.version).toBe('0.31.0')
     expect(compat.connector).toMatchObject({
-      version: '0.30.2',
-      releaseTag: 'connector-v0.30.2',
+      version: '0.31.0',
+      releaseTag: 'connector-v0.31.0',
       gatewayProtocol: 'gateway.v1',
     })
     expect(pkg.she).toMatchObject({
@@ -63,7 +63,7 @@ describe('connector release compatibility declaration', () => {
       matrix: Array<Record<string, string>>
     }
     expect(compat.matrix[0]).toMatchObject({
-      connector: '0.30.2',
+      connector: '0.31.0',
       sheClient: '0.1.6',
       sheProtocol: '0.1.4',
       gatewayProtocol: 'gateway.v1',
@@ -71,13 +71,20 @@ describe('connector release compatibility declaration', () => {
       status: 'current',
     })
     expect(compat.matrix[1]).toMatchObject({
-      connector: '0.30.1',
+      connector: '0.30.2',
       sheClient: '0.1.6',
       sheProtocol: '0.1.4',
       shePackagesRelease: 'v0.1.6-packages.1',
       status: 'superseded',
     })
     expect(compat.matrix[2]).toMatchObject({
+      connector: '0.30.1',
+      sheClient: '0.1.6',
+      sheProtocol: '0.1.4',
+      shePackagesRelease: 'v0.1.6-packages.1',
+      status: 'superseded',
+    })
+    expect(compat.matrix[3]).toMatchObject({
       connector: '0.30.0',
       sheClient: '0.1.5',
       sheProtocol: '0.1.3',

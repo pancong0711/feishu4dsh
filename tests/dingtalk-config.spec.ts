@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import {
+  DEFAULT_DINGTALK_CARD_MAX_CONTENT_CHARS,
+  DEFAULT_DINGTALK_CARD_STREAM_INTERVAL_MS,
+  DEFAULT_DINGTALK_CARD_TEMPLATE_ID,
   defaultDingTalkCursorFile,
   DingTalkConfigError,
   loadDingTalkGatewayConfig,
@@ -27,7 +30,12 @@ describe('DingTalk connector config', () => {
       DINGTALK4DSH_PROGRESS_MODE: 'compact',
       DINGTALK4DSH_PROGRESS_HISTORY_LIMIT: '25',
       DINGTALK4DSH_PROGRESS_THROTTLE_MS: '750',
+      DINGTALK4DSH_PROGRESS_MAX_SUMMARIES: '8',
       DINGTALK4DSH_WORKER_TASK_DISPLAY: 'visible',
+      DINGTALK4DSH_CARD_MODE: 'off',
+      DINGTALK4DSH_CARD_TEMPLATE_ID: 'tpl-custom',
+      DINGTALK4DSH_CARD_MAX_CONTENT_CHARS: '6000',
+      DINGTALK4DSH_CARD_STREAM_INTERVAL_MS: '900',
       DINGTALK4DSH_TASK_STATE_DIR: '/tmp/dingtalk-tasks',
       DINGTALK4DSH_INBOUND_SPOOL_DIR: '/tmp/dingtalk-inbox',
       DINGTALK_SESSION_WEBHOOK_TTL_MS: '120000',
@@ -77,7 +85,12 @@ describe('DingTalk connector config', () => {
       progressMode: 'compact',
       progressHistoryLimit: 25,
       progressThrottleMs: 750,
+      progressMaxSummaries: 8,
       workerTaskDisplay: 'visible',
+      cardMode: 'off',
+      cardTemplateId: 'tpl-custom',
+      cardMaxContentChars: 6000,
+      cardStreamIntervalMs: 900,
     })
   })
 
@@ -109,6 +122,21 @@ describe('DingTalk connector config', () => {
       DINGTALK_CLIENT_SECRET: 'secret',
       DINGTALK4DSH_MAX_INBOUND_ATTACHMENTS: '0',
     })).toThrow(/DINGTALK4DSH_MAX_INBOUND_ATTACHMENTS must be an integer >= 1/)
+    expect(() => loadDingTalkGatewayConfig({
+      DINGTALK_CLIENT_ID: 'id',
+      DINGTALK_CLIENT_SECRET: 'secret',
+      DINGTALK4DSH_CARD_MODE: 'always',
+    })).toThrow(/CARD_MODE/)
+    expect(() => loadDingTalkGatewayConfig({
+      DINGTALK_CLIENT_ID: 'id',
+      DINGTALK_CLIENT_SECRET: 'secret',
+      DINGTALK4DSH_CARD_MAX_CONTENT_CHARS: '50',
+    })).toThrow(/CARD_MAX_CONTENT_CHARS/)
+    expect(() => loadDingTalkGatewayConfig({
+      DINGTALK_CLIENT_ID: 'id',
+      DINGTALK_CLIENT_SECRET: 'secret',
+      DINGTALK4DSH_PROGRESS_MAX_SUMMARIES: '0',
+    })).toThrow(/PROGRESS_MAX_SUMMARIES/)
   })
 
   it('summarizes inbound attachment limits with shared defaults and no secrets', () => {
@@ -123,5 +151,13 @@ describe('DingTalk connector config', () => {
       maxCount: 10,
     })
     expect(JSON.stringify(summary)).not.toContain('ding-secret')
+    expect(summary).toMatchObject({
+      progressThrottleMs: 2_000,
+      progressMaxSummaries: 6,
+      cardMode: 'auto',
+      cardTemplateId: DEFAULT_DINGTALK_CARD_TEMPLATE_ID,
+      cardMaxContentChars: DEFAULT_DINGTALK_CARD_MAX_CONTENT_CHARS,
+      cardStreamIntervalMs: DEFAULT_DINGTALK_CARD_STREAM_INTERVAL_MS,
+    })
   })
 })

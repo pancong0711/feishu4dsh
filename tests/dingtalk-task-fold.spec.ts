@@ -43,6 +43,31 @@ class FakeDingTalkTransport implements DingTalkTransport {
   }
 }
 
+
+class CardFakeDingTalkTransport extends FakeDingTalkTransport {
+  readonly cards: Array<{ content: string; flowStatus?: string }> = []
+  readonly updates: Array<{ id: string; content: string; flowStatus?: string }> = []
+
+  async sendCard(
+    _target: unknown,
+    input: { readonly content: string; readonly flowStatus?: string },
+  ): Promise<{ messageId: string }> {
+    this.cards.push({
+      content: input.content,
+      ...(input.flowStatus === undefined ? {} : { flowStatus: input.flowStatus }),
+    })
+    return { messageId: 'card-1' }
+  }
+
+  async updateCard(messageId: string, input: { readonly content: string; readonly flowStatus?: string }): Promise<void> {
+    this.updates.push({
+      id: messageId,
+      content: input.content,
+      ...(input.flowStatus === undefined ? {} : { flowStatus: input.flowStatus }),
+    })
+  }
+}
+
 function health(): GatewayHealth {
   return {
     status: 'ok', service: 'she-control-plane', version: '0.3.66',
@@ -289,11 +314,11 @@ describe('DingTalk task progress folding', () => {
       text: 'hello worker',
       mentionedBot: true,
     })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await waitFor(() => transport.sent.some(item => item.text.includes('消息已抵达')))
 
     queue.push({ type: 'task', event: { ...GATEWAY_V1_FIXTURES.taskEvents[0]!, ...identity, sequence: 1 } as never })
-    await waitFor(() => transport.sent.some(item =>
-      item.text.startsWith('Worker: worker-progress-1 · ') && item.text.includes('已接收')))
+    // The immediate accepted receipt already covered task.accepted; the next
+    // progress event is the first throttled Worker summary.
 
     queue.push({
       type: 'task',
@@ -349,6 +374,94 @@ describe('DingTalk task progress folding', () => {
     expect(transport.sent.filter(item => item.text.includes('：已完成'))).toHaveLength(1)
     expect(transport.sent.filter(item => item.text.includes('最近：')).length).toBeGreaterThanOrEqual(2)
     expect(transport.sent.length).toBeLessThan(10)
+    await gateway.stop()
+  })
+})
+
+
+describe('DingTalk task progress with native AI Cards', () => {
+  it('uses the accepted receipt card for all task updates and finalizes it once', async () => {
+    const queue = new EventQueue()
+    const transport = new CardFakeDingTalkTransport()
+    const gateway = new DingTalkSheGateway({
+      config: { ...config(), progressThrottleMs: 5 },
+      version: 'test',
+      report: () => undefined,
+      transport,
+      createClient: async () => fakeQueuedClient(queue),
+      taskFoldStore: new MemoryTaskFoldStore(),
+    })
+    await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    transport.emit({
+      messageId: 'msg-card-1',
+      conversationId: 'cid-card-1',
+      conversationType: 'single',
+      senderId: 'staff-1',
+      text: 'hello card',
+      mentionedBot: true,
+    })
+    await waitFor(() => transport.cards.length === 1)
+    expect(transport.cards[0]?.content).toContain('消息已抵达')
+
+    queue.push({ type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[0]! })
+    await waitFor(() => transport.updates.some(update => update.flowStatus === '2'))
+    queue.push({ type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[1]! })
+    queue.push({ type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[2]! })
+    queue.push({ type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[3]! })
+    queue.push({ type: 'task', event: GATEWAY_V1_FIXTURES.completedEvent })
+    await waitFor(() => transport.updates.some(update => update.flowStatus === '3'))
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    expect(transport.cards).toHaveLength(1)
+    expect(transport.updates.length).toBeGreaterThanOrEqual(2)
+    expect(transport.updates.every(update => update.id === 'card-1')).toBe(true)
+    expect(transport.updates.some(update => update.flowStatus === '2')).toBe(true)
+    expect(transport.updates.at(-1)).toMatchObject({ id: 'card-1', flowStatus: '3' })
+    expect(transport.updates.at(-1)?.content).toContain('已完成')
+    // No text process summaries on the card path; only the final body remains.
+    expect(transport.sent.some(item => item.text.includes('最近：'))).toBe(false)
+    expect(transport.sent.some(item => item.text.startsWith('任务已完成 · '))).toBe(true)
+    await gateway.stop()
+  })
+
+  it('creates only the event card when task.accepted arrives before the message receipt', async () => {
+    const queue = new EventQueue()
+    const transport = new CardFakeDingTalkTransport()
+    let resolveMessage: ((result: { accepted: true; requestId: string; taskId: string }) => void) | undefined
+    const message = new Promise<{ accepted: true; requestId: string; taskId: string }>(resolve => {
+      resolveMessage = resolve
+    })
+    const base = fakeQueuedClient(queue)
+    const client: SheRuntimeClient = {
+      ...base,
+      message: async () => await message,
+    }
+    const gateway = new DingTalkSheGateway({
+      config: { ...config(), progressThrottleMs: 5 },
+      version: 'test',
+      report: () => undefined,
+      transport,
+      createClient: async () => client,
+      taskFoldStore: new MemoryTaskFoldStore(),
+    })
+    await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    transport.emit({
+      messageId: 'msg-race',
+      conversationId: 'cid-race',
+      conversationType: 'single',
+      senderId: 'staff-1',
+      text: 'hello race',
+      mentionedBot: true,
+    })
+    queue.push({ type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[0]! })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    resolveMessage?.({ accepted: true, requestId: 'req-race', taskId: 'task-fixture-1' })
+    await waitFor(() => transport.cards.length === 1)
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(transport.cards).toHaveLength(1)
+    queue.push({ type: 'task', event: GATEWAY_V1_FIXTURES.taskEvents[1]! })
+    await waitFor(() => transport.updates.some(update => update.id === 'card-1'))
+    expect(transport.cards).toHaveLength(1)
     await gateway.stop()
   })
 })

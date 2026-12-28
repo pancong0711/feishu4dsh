@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.31.0 (2026-12-28)
+
+**钉钉原生 AI 卡片实时执行过程与受理回执**
+
+- **根因修复**：钉钉适配器此前只有文本发送能力；DSH 模式 `stream()` 全量缓冲到结束才发，SHE 模式只能发 0.30.2 的节流文本摘要。现补齐钉钉 AI Card OpenAPI 客户端与状态更新链路，SDK 仍只负责 Stream 接入/回调。
+- **AI Card API**：新增 `src/platforms/dingtalk/card-api.ts` / `card-render.ts`：token 获取与缓存、`POST /v1.0/card/instances/createAndDeliver`、`PUT /v1.0/card/instances`、`PUT /v1.0/card/streaming` 封装；群聊 `IM_GROUP` / 单聊 `IM_ROBOT` 投放、10 QPS 限流、`QpsLimit` 退避重试、Markdown 归一化与正文裁剪。
+- **SHE 模式**：普通消息受理后立即回执（卡片初态或短文本）；`TaskFoldController` 与 `task.accepted` 串行协调，事件先到/回执先到均只产生一张卡或一条回执；状态卡按 `outTrackId` 单卡刷新（`flowStatus` 2→3/5）；卡片失败当前事件即回退文本摘要，本进程后续保持文本模式。
+- **DSH 模式**：`DingTalkDshPort.stream()` 在卡片可用时按 `DINGTALK4DSH_CARD_STREAM_INTERVAL_MS` 节流刷新同一张卡并终态收口；超过卡片长度时保留头尾摘要并补发完整正文；卡片失败回退原缓冲后一次发送。
+- **文本降级**：`DINGTALK4DSH_PROGRESS_THROTTLE_MS` 默认 `500 → 2000`；新增 `DINGTALK4DSH_PROGRESS_MAX_SUMMARIES`（默认 `6`）限制每任务非终态文本摘要，终态/`needs_attention` 不受限。
+- **配置**：新增 `DINGTALK4DSH_CARD_MODE`、`DINGTALK4DSH_CARD_TEMPLATE_ID`、`DINGTALK4DSH_CARD_MAX_CONTENT_CHARS`、`DINGTALK4DSH_CARD_STREAM_INTERVAL_MS` 与 Cordis `dingtalkCard*` 四项；`--check-config` 摘要输出卡片开关/模板/上限（不输出 secret）。
+- 依赖保持 SHE packages `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`）。
+- 验证：`tsc -b` ✓；Vitest **67 files / 705 tests** ✓；去敏快照门禁通过。
+
 ## 0.30.2 (2026-12-27)
 
 **飞书话题/普通卡片可靠性修复 + 钉钉过程摘要**

@@ -29,6 +29,10 @@ describe('resolveConfig', () => {
     expect(resolved.senderAllowlist).toEqual([])
     expect(resolved.groupAllowlist).toEqual([])
     expect(resolved.approvers).toEqual([])
+    expect(resolved.dingtalkCardMode).toBe('auto')
+    expect(resolved.dingtalkCardTemplateId).toBe('')
+    expect(resolved.dingtalkCardMaxContentChars).toBe(8_000)
+    expect(resolved.dingtalkCardStreamIntervalMs).toBe(1_000)
   })
 
   it('tolerates scalar strings where lists belong (hand-edited settings, R33)', () => {

@@ -283,3 +283,114 @@ describe('task fold controller without status update capability', () => {
     await controller.stop()
   })
 })
+
+describe('task fold controller text budget and accepted receipts', () => {
+  it('caps non-terminal text summaries while always delivering the terminal status', async () => {
+    const statuses: TaskProgressView[] = []
+    const controller = new TaskFoldController({
+      store: new MemoryTaskFoldStore(),
+      renderer: {
+        canUpdateStatus: false,
+        async renderStatus(_target, view) {
+          statuses.push(view)
+        },
+        async renderFinalText() {},
+        async renderFinalArtifact() {},
+        async renderImmediate() {},
+      },
+      mode: 'collapse',
+      throttleMs: 100_000,
+      maxStatusAttempts: 1,
+      maxTextStatusUpdates: 2,
+    })
+    await controller.accept(events[0]!, target)
+    await controller.accept({ ...events[1]!, eventId: 'progress-1', sequence: 2, detail: 'step one' }, target)
+    await controller.flushStatus('task-fixture-1')
+    expect(statuses.map(view => view.status)).toEqual(['accepted', 'running'])
+
+    await controller.accept({ ...events[1]!, eventId: 'progress-2', sequence: 3, detail: 'step two' }, target)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(statuses.map(view => view.status)).toEqual(['accepted', 'running'])
+
+    await controller.accept(completedEvent!, target)
+    expect(statuses.map(view => view.status)).toEqual(['accepted', 'running', 'completed'])
+    await controller.stop()
+  })
+
+  it('injects an accepted receipt card id so the first task event updates the same card', async () => {
+    const calls: Array<{ readonly status: string; readonly messageId?: string }> = []
+    const controller = new TaskFoldController({
+      store: new MemoryTaskFoldStore(),
+      renderer: {
+        canUpdateStatus: true,
+        async renderStatus(_target, view, _mode, messageId) {
+          calls.push({ status: view.status, ...(messageId === undefined ? {} : { messageId }) })
+          return { messageId: messageId ?? 'new-card' }
+        },
+        async renderFinalText() {},
+        async renderFinalArtifact() {},
+        async renderImmediate() {},
+      },
+      mode: 'collapse',
+      throttleMs: 100_000,
+      maxStatusAttempts: 1,
+    })
+    await controller.noteAcceptedReceipt('task-fixture-1', async () => ({
+      mode: 'card' as const,
+      messageId: 'receipt-card',
+    }))
+    await controller.accept(events[0]!, target)
+    await controller.flushStatus('task-fixture-1')
+    expect(calls).toEqual([{ status: 'accepted', messageId: 'receipt-card' }])
+    await controller.stop()
+  })
+
+  it('does not create a receipt when a task event already established the card', async () => {
+    let receiptCreated = 0
+    const controller = new TaskFoldController({
+      store: new MemoryTaskFoldStore(),
+      renderer: {
+        canUpdateStatus: true,
+        async renderStatus() { return { messageId: 'event-card' } },
+        async renderFinalText() {},
+        async renderFinalArtifact() {},
+        async renderImmediate() {},
+      },
+      mode: 'collapse',
+      throttleMs: 100_000,
+      maxStatusAttempts: 1,
+    })
+    await controller.accept(events[0]!, target)
+    await controller.noteAcceptedReceipt('task-fixture-1', async () => {
+      receiptCreated += 1
+      return { mode: 'card' as const, messageId: 'receipt-card' }
+    })
+    expect(receiptCreated).toBe(0)
+    await controller.stop()
+  })
+
+  it('suppresses the accepted summary after a text receipt but still sends the next progress', async () => {
+    const statuses: TaskProgressView[] = []
+    const controller = new TaskFoldController({
+      store: new MemoryTaskFoldStore(),
+      renderer: {
+        canUpdateStatus: false,
+        async renderStatus(_target, view) { statuses.push(view) },
+        async renderFinalText() {},
+        async renderFinalArtifact() {},
+        async renderImmediate() {},
+      },
+      mode: 'collapse',
+      throttleMs: 100_000,
+      maxStatusAttempts: 1,
+    })
+    await controller.noteAcceptedReceipt('task-fixture-1', async () => ({ mode: 'text' as const }))
+    await controller.accept(events[0]!, target)
+    expect(statuses).toEqual([])
+    await controller.accept({ ...events[1]!, eventId: 'after-receipt-progress', sequence: 2 }, target)
+    await controller.flushStatus('task-fixture-1')
+    expect(statuses).toHaveLength(1)
+    expect(statuses[0]?.status).toBe('running')
+    await controller.stop()
+  })
+})

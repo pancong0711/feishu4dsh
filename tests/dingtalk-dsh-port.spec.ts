@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DingTalkDshPort, cardTextFallback } from '../src/platforms/dingtalk/dsh-port.js'
-import type { DingTalkInboundMessage, DingTalkResourceDownloadOptions, DingTalkTransport, DingTalkTransportStatus } from '../src/platforms/dingtalk/index.js'
+import type { DingTalkCardContentInput, DingTalkInboundMessage, DingTalkResourceDownloadOptions, DingTalkTransport, DingTalkTransportStatus } from '../src/platforms/dingtalk/index.js'
 import type { Authorization } from '../src/acl.js'
 
 class FakeDingTalkTransport implements DingTalkTransport {
@@ -31,6 +31,34 @@ class FakeDingTalkTransport implements DingTalkTransport {
   }
   status(): DingTalkTransportStatus {
     return { connected: this.connected, lastError: null, lastInboundAt: null, reconnecting: false }
+  }
+}
+
+
+class CardFakeDingTalkTransport extends FakeDingTalkTransport {
+  readonly cards: Array<{ content: string; flowStatus?: string }> = []
+  readonly updates: Array<{ id: string; content: string; flowStatus?: string }> = []
+  failCards = false
+
+  async sendCard(
+    _target: Record<string, unknown>,
+    input: DingTalkCardContentInput,
+  ): Promise<{ messageId: string }> {
+    if (this.failCards) throw new Error('card API unavailable')
+    this.cards.push({
+      content: input.content,
+      ...(input.flowStatus === undefined ? {} : { flowStatus: input.flowStatus }),
+    })
+    return { messageId: 'card-1' }
+  }
+
+  async updateCard(messageId: string, input: DingTalkCardContentInput): Promise<void> {
+    if (this.failCards) throw new Error('card API unavailable')
+    this.updates.push({
+      id: messageId,
+      content: input.content,
+      ...(input.flowStatus === undefined ? {} : { flowStatus: input.flowStatus }),
+    })
   }
 }
 
@@ -226,6 +254,94 @@ describe('DingTalk DSH port', () => {
     await port.connect()
     await expect(port.downloadResource('dc-1', 'file', 'm1'))
       .rejects.toMatchObject({ code: 'dingtalk_inbound_download_unavailable' })
+    await port.disconnect()
+  })
+})
+
+
+describe('DingTalk DSH progressive card streaming', () => {
+  it('streams chunks into one AI Card and finalizes it on completion', async () => {
+    const transport = new CardFakeDingTalkTransport()
+    const port = new DingTalkDshPort({
+      connectorId: 'dingtalk-owner',
+      transport,
+      authorization: auth(),
+      requireMention: false,
+      cardStreaming: true,
+      cardStreamIntervalMs: 10,
+      cardMaxContentChars: 8_000,
+    })
+    await port.connect()
+    transport.emit(inbound())
+    const result = await port.stream('c1', {
+      markdown: async controller => {
+        await controller.append('hello ')
+        await controller.append('world')
+        await new Promise(resolve => setTimeout(resolve, 25))
+      },
+    })
+    expect(result.messageId).toBe('card-1')
+    expect(transport.cards).toHaveLength(1)
+    expect(transport.updates.length).toBeGreaterThanOrEqual(1)
+    expect(transport.updates.some(update =>
+      update.flowStatus === '2' && update.content.includes('hello world'))).toBe(true)
+    expect(transport.updates.at(-1)).toMatchObject({ flowStatus: '3' })
+    expect(transport.updates.at(-1)?.content).toContain('hello world')
+    expect(transport.sent).toEqual([])
+    await port.disconnect()
+  })
+
+  it('clips an oversized card and sends the complete body as one text message', async () => {
+    const transport = new CardFakeDingTalkTransport()
+    const port = new DingTalkDshPort({
+      connectorId: 'dingtalk-owner',
+      transport,
+      authorization: auth(),
+      requireMention: false,
+      cardStreaming: true,
+      cardStreamIntervalMs: 10,
+      cardMaxContentChars: 200,
+    })
+    await port.connect()
+    transport.emit(inbound())
+    const body = `HEAD-${'x'.repeat(400)}-TAIL`
+    await port.stream('c1', {
+      markdown: async controller => {
+        await controller.append(body)
+      },
+    })
+    expect(transport.cards).toHaveLength(1)
+    expect(transport.cards[0]!.content.length).toBeLessThanOrEqual(200)
+    expect(transport.cards[0]!.content).toContain('内容过长')
+    expect(transport.sent).toHaveLength(1)
+    expect(transport.sent[0]?.text).toBe(body)
+    expect(transport.sent[0]?.markdown).toBe(true)
+    await port.disconnect()
+  })
+
+  it('falls back to the buffered final text when AI Card creation fails', async () => {
+    const transport = new CardFakeDingTalkTransport()
+    transport.failCards = true
+    const port = new DingTalkDshPort({
+      connectorId: 'dingtalk-owner',
+      transport,
+      authorization: auth(),
+      requireMention: false,
+      cardStreaming: true,
+      cardStreamIntervalMs: 10,
+    })
+    await port.connect()
+    transport.emit(inbound())
+    await port.stream('c1', {
+      markdown: async controller => {
+        await controller.append('part-1 ')
+        await controller.append('part-2')
+      },
+    })
+    expect(transport.cards).toEqual([])
+    expect(transport.updates).toEqual([])
+    expect(transport.sent).toHaveLength(1)
+    expect(transport.sent[0]).toMatchObject({ text: 'part-1 part-2', markdown: true })
     await port.disconnect()
   })
 })

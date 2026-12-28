@@ -47,6 +47,20 @@ export { describeDingTalkNetworkError, postJsonToDingTalkWebhook } from './webho
 export type { DingTalkWebhookResponse } from './webhook-http.js'
 export { DingTalkTransportError } from './errors.js'
 export { DingTalkFileApi, prepareDingTalkFile } from './file-api.js'
+export {
+  DEFAULT_DINGTALK_CARD_MAX_CONTENT_CHARS,
+  DEFAULT_DINGTALK_CARD_STREAM_INTERVAL_MS,
+  DEFAULT_DINGTALK_CARD_TEMPLATE_ID,
+  clipDingTalkCardContent,
+  flowStatusForTaskStatus,
+  normalizeDingTalkCardMarkdown,
+} from './card-render.js'
+export { DingTalkCardApi } from './card-api.js'
+export type {
+  DingTalkCardApiOptions,
+  DingTalkCardCreateResult,
+  DingTalkCardStreamInput,
+} from './card-api.js'
 export type {
   DingTalkFileApiOptions,
   DingTalkInboundDownloadInput,
@@ -58,6 +72,9 @@ export { FileDingTalkInboundSpool } from './inbound-spool.js'
 export type { DingTalkInboundSpool } from './inbound-spool.js'
 export type { DingTalkStreamTransportOptions } from './stream-transport.js'
 export type {
+  DingTalkCardContentInput,
+  DingTalkCardFlowStatus,
+  DingTalkCardMode,
   DingTalkConversationType,
   DingTalkInboundMessage,
   DingTalkInboundResource,

@@ -1,7 +1,7 @@
 # feishu4dsh · 飞书 / Lark / 钉钉通道 gateway
 
 面向 dsh / SHE 的多平台通道层：飞书消息、话题、卡片、文件与审批在飞书侧完成；
-钉钉提供 Stream Mode 文本双向、入站文件/图片接收与出站文件发送。飞书仍是默认平台，钉钉通过显式配置启用。
+钉钉提供 Stream Mode 双向消息、原生 AI 卡片过程刷新、入站文件/图片接收与出站文件发送。飞书仍是默认平台，钉钉通过显式配置启用。
 
 > **边界说明**：SHE agent control plane（任务队列、agent/sandbox/broker）在独立项目
 > `2611she`，SHE 自己负责会话→agent 路由与命令语义。feishu4dsh 只做平台通道。
@@ -95,9 +95,9 @@ bash scripts/install-user-services.sh --enable
 | 服务信息 | `/info` 只读展示插件版本、传输、工作区与 service/journal 命令 |
 | i18n | `locale: auto` 自动跟随读者语言 |
 | SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；消费 SHE 顶层审批事件并支持权限/任务执行审批卡与 resolve/cancel；任务事件按 `taskId → conversationKey → 任务树 → 唯一无冲突 topic 回退` 路由，多窗口同 topic 时 fail-closed 并报诊断；不需要 `/she` |
-| 任务进度折叠 | SHE 任务按 taskId 聚合；Feishu 用可更新状态卡，DingTalk 首期用终态文本摘要；终态正文带 `任务已完成 · 任务编号 #<seq> · task <id> · <title>` 头，状态卡含完整 taskId/标题/Parent/Root/Result path；Worker 子任务默认只更新状态卡不单独弹出；最终正文/final artifact 各发送一次 |
+| 任务进度折叠 | SHE 任务按 taskId 聚合；Feishu 用可更新状态卡，DingTalk 优先原生 AI 卡片单卡刷新（失败自动回退节流文本摘要）；终态正文带 `任务已完成 · 任务编号 #<seq> · task <id> · <title>` 头，状态卡含完整 taskId/标题/Parent/Root/Result path；Worker 子任务默认只更新状态卡不单独弹出；最终正文/final artifact 各发送一次 |
 | 多平台选择 | `channel: feishu`（默认）/ `channel: dingtalk`；同一套 connector identity、capability、状态和 DSH/SHE backend |
-| 钉钉通道 | DSH 与 SHE 均可接入 DingTalk Stream Mode；文本/Markdown 双向、入站文件/图片/音视频与出站文件；卡片/审批/图片出站仍明确降级 |
+| 钉钉通道 | DSH 与 SHE 均可接入 DingTalk Stream Mode；文本/Markdown 双向、AI 卡片过程刷新与回执、入站文件/图片/音视频与出站文件；审批/图片出站仍明确降级 |
 
 ## SHE 模式快速开始
 
@@ -116,9 +116,10 @@ feishu4dsh-gateway
 - 普通文本 → SHE `GatewayMessageEvent`，直接进入 SHE；
 - SHE 顶层 `approval` 事件 → 飞书权限/任务执行审批卡；按钮只提交 canonical once option，
   点击后按真实 `feishu:<open_id>` actor 调用 resolve/cancel（配置 HMAC 密钥时签名）；
-- 0.30.2：dsh `0.2.1-rc.2` / `0.3.0-rc.2` 双代适配；依赖 SHE 正式 packages `v0.1.6-packages.1`
-  （`@she/protocol 0.1.4` / `@she/client 0.1.6`）；飞书话题回复锚点 fail-closed、普通卡片目标持久化、
-  钉钉文本通道节流过程摘要；任务身份与 `TaskTerminalEnvelope` helper 由公开协议提供；
+- 0.31.0：钉钉原生 AI 卡片过程刷新（消息受理回执、SHE 状态卡单卡更新、DSH 流式卡片、
+  卡片权限/模板不可用时自动回退节流文本摘要）；同时保持 dsh `0.2.1-rc.2` / `0.3.0-rc.2`
+  双代适配与 SHE packages `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`）；
+  详见 `docs/CONFIG.md`；
 - 任务目标路由优先 `taskTargets → conversationTargets`，再沿 `parentTaskId/rootTaskId` 继承；
   `topicId` 只作唯一无冲突时的兼容回退，同 topic 多窗口或 PWA/后台事件不会被猜窗发送；
 - 终态正文/状态卡消费 SHE 任务身份与 `TaskTerminalEnvelope`（0.30.1 起委托 pinned `@she/protocol` helper，缺失时同格式降级）；

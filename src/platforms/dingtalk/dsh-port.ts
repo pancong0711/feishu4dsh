@@ -23,6 +23,12 @@ import type {
 } from '../../adapter.js'
 import type { DingTalkInboundMessage, DingTalkSendTarget, DingTalkTransport } from './types.js'
 import { DingTalkTransportError } from './errors.js'
+import {
+  clipDingTalkCardContent,
+  DEFAULT_DINGTALK_CARD_MAX_CONTENT_CHARS,
+  DEFAULT_DINGTALK_CARD_STREAM_INTERVAL_MS,
+  normalizeDingTalkCardMarkdown,
+} from './card-render.js'
 
 export interface DingTalkDshPortOptions {
   readonly connectorId: string
@@ -34,6 +40,10 @@ export interface DingTalkDshPortOptions {
   readonly streamBufferMaxChars?: number
   /** Hard byte cap for one inbound media download (DSH maxReceiveFileBytes). */
   readonly maxInboundDownloadBytes?: number
+  /** Use native AI Cards for progressive stream output when the transport supports it. */
+  readonly cardStreaming?: boolean
+  readonly cardStreamIntervalMs?: number
+  readonly cardMaxContentChars?: number
 }
 
 type UnknownHandler = (...args: unknown[]) => unknown
@@ -83,11 +93,17 @@ export class DingTalkDshPort implements ChannelPort {
   private started = false
   private sequence = 0
   private readonly streamBufferMaxChars: number
+  private readonly cardStreaming: boolean
+  private readonly cardStreamIntervalMs: number
+  private readonly cardMaxContentChars: number
   private readonly targets = new Map<string, { readonly conversationType: 'single' | 'group'; readonly senderId: string; readonly robotCode?: string; readonly replyTargetId?: string }>()
   private readonly messageRobotCodes = new Map<string, string>()
 
   constructor(private readonly options: DingTalkDshPortOptions) {
     this.streamBufferMaxChars = Math.max(1, options.streamBufferMaxChars ?? 200_000)
+    this.cardStreaming = options.cardStreaming !== false
+    this.cardStreamIntervalMs = Math.max(0, options.cardStreamIntervalMs ?? DEFAULT_DINGTALK_CARD_STREAM_INTERVAL_MS)
+    this.cardMaxContentChars = Math.max(200, options.cardMaxContentChars ?? DEFAULT_DINGTALK_CARD_MAX_CONTENT_CHARS)
     this.botIdentity = {
       openId: `dingtalk:${options.connectorId}`,
       name: 'DingTalk',
@@ -237,15 +253,21 @@ export class DingTalkDshPort implements ChannelPort {
   }
 
   /**
-   * DSH streaming degradation: accumulate the stream and send one final text
-   * message when the producer settles. This preserves content and ordering on
-   * a platform without native message patching.
+   * DSH streaming output.
+   *
+   * With native AI Cards available, the first content/status line creates one
+   * card and later chunks refresh the same card at a bounded interval; the
+   * final frame sets `flowStatus=3`. Over-limit bodies keep a head/tail card
+   * snapshot and deliver the complete text as one Markdown message. If the
+   * card API is unavailable at any point, delivery falls back to the original
+   * buffer-then-send behaviour so content is never lost.
    */
   async stream(to: string, input: StreamInput, options?: SendOptions): Promise<SendResult> {
     if (!this.started) throw new Error('DingTalk DSH port is not connected')
     if (!('markdown' in input)) {
       throw new Error('DingTalk text connector does not support card streams')
     }
+    const target = this.targetOf(to, options)
     let buffered = ''
     const enforceLimit = (next: string): void => {
       if (next.length > this.streamBufferMaxChars) {
@@ -256,20 +278,145 @@ export class DingTalkDshPort implements ChannelPort {
         )
       }
     }
+    const useCards = this.cardStreaming
+      && this.options.transport.sendCard !== undefined
+      && this.options.transport.updateCard !== undefined
+    if (!useCards) {
+      const controller = {
+        messageId: 'dingtalk-stream',
+        async append(chunk: string): Promise<void> {
+          enforceLimit(buffered + chunk)
+          buffered += chunk
+        },
+        async setContent(full: string): Promise<void> {
+          enforceLimit(full)
+          buffered = full
+        },
+      }
+      await input.markdown(controller)
+      if (buffered.trim() === '') return { messageId: 'dingtalk-stream' }
+      await this.options.transport.sendText(target, buffered, true)
+      this.sequence += 1
+      return { messageId: `dingtalk-stream:${String(this.sequence)}` }
+    }
+
+    const transport = this.options.transport
+    if (transport.sendCard === undefined || transport.updateCard === undefined) {
+      // Narrowing guard for TypeScript; `useCards` already guarantees both.
+      throw new Error('DingTalk card stream methods are unavailable')
+    }
+    let cardId: string | undefined
+    let cardFailed = false
+    let finalized = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let lastPushAt = 0
+    let lastSent = ''
+    let writeTail: Promise<void> = Promise.resolve()
+
+    const snapshotOf = (content: string): string => clipDingTalkCardContent(
+      normalizeDingTalkCardMarkdown(content),
+      this.cardMaxContentChars,
+    ).text
+
+    const pushLatest = async (final: boolean): Promise<void> => {
+      if (cardFailed) return
+      const raw = buffered
+      if (!final && raw.trim() === '') return
+      try {
+        if (cardId === undefined) {
+          if (raw.trim() === '') return
+          const delivered = await transport.sendCard!(target, { content: snapshotOf(raw), flowStatus: '2' })
+          const id = delivered?.messageId
+          if (id === undefined) throw new Error('DingTalk card API returned no outTrackId')
+          cardId = id
+          lastSent = raw
+          lastPushAt = Date.now()
+          return
+        }
+        if (raw !== lastSent || final) {
+          await transport.updateCard!(cardId, {
+            content: snapshotOf(raw),
+            flowStatus: final ? '3' : '2',
+          })
+          lastSent = raw
+          lastPushAt = Date.now()
+        }
+      } catch (error) {
+        if (!cardFailed) {
+          cardFailed = true
+          this.options.report?.(
+            `dingtalk4dsh: DSH card stream failed; falling back to buffered text: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          timer = undefined
+        }
+      }
+    }
+
+    const enqueue = (final: boolean): Promise<void> => {
+      const run = writeTail.catch(() => undefined).then(() => pushLatest(final))
+      writeTail = run.catch(() => undefined)
+      return run
+    }
+
+    const schedule = (): void => {
+      if (finalized || cardFailed || timer !== undefined) return
+      const wait = this.cardStreamIntervalMs <= 0
+        ? 0
+        : Math.max(0, this.cardStreamIntervalMs - (Date.now() - lastPushAt))
+      timer = setTimeout(() => {
+        timer = undefined
+        void enqueue(false).then(() => {
+          if (!finalized && !cardFailed && buffered !== lastSent) schedule()
+        })
+      }, wait)
+      timer.unref?.()
+    }
+
+    const afterChange = async (): Promise<void> => {
+      if (cardFailed) return
+      if (cardId === undefined) {
+        if (buffered.trim() !== '') await enqueue(false)
+        return
+      }
+      if (buffered !== lastSent) schedule()
+    }
+
     const controller = {
       messageId: 'dingtalk-stream',
       async append(chunk: string): Promise<void> {
         enforceLimit(buffered + chunk)
         buffered += chunk
+        await afterChange()
       },
       async setContent(full: string): Promise<void> {
         enforceLimit(full)
         buffered = full
+        await afterChange()
       },
     }
     await input.markdown(controller)
+    finalized = true
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    await enqueue(true)
+    if (cardId !== undefined && !cardFailed) {
+      const clipped = clipDingTalkCardContent(
+        normalizeDingTalkCardMarkdown(buffered),
+        this.cardMaxContentChars,
+      ).clipped
+      if (clipped && buffered.trim() !== '') {
+        await this.options.transport.sendText(target, buffered, true)
+        this.sequence += 1
+      }
+      return { messageId: cardId }
+    }
     if (buffered.trim() === '') return { messageId: 'dingtalk-stream' }
-    await this.options.transport.sendText(this.targetOf(to, options), buffered, true)
+    await this.options.transport.sendText(target, buffered, true)
     this.sequence += 1
     return { messageId: `dingtalk-stream:${String(this.sequence)}` }
   }

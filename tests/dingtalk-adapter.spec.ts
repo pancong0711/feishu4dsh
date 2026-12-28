@@ -161,3 +161,100 @@ describe('DingTalk task progress fallback', () => {
     expect(output.sent[0]?.text).toContain('排队 #1')
   })
 })
+
+describe('DingTalk AI Card task progress', () => {
+  function cardPort() {
+    const sent: Array<{ text: string; markdown: boolean }> = []
+    const cards: Array<{
+      op: 'create' | 'update'
+      id?: string
+      content: string
+      flowStatus?: string
+    }> = []
+    let failCards = false
+    const port: DingTalkRenderPort = {
+      async sendText(_target, text, markdown) {
+        sent.push({ text, markdown })
+        return { messageId: `txt-${String(sent.length)}` }
+      },
+      async sendCard(_target, input) {
+        if (failCards) throw new Error('card permission denied')
+        cards.push({ op: 'create', content: input.content, ...(input.flowStatus === undefined ? {} : { flowStatus: input.flowStatus }) })
+        return { messageId: 'card-1' }
+      },
+      async updateCard(messageId, input) {
+        if (failCards) throw new Error('card update denied')
+        cards.push({
+          op: 'update',
+          id: messageId,
+          content: input.content,
+          ...(input.flowStatus === undefined ? {} : { flowStatus: input.flowStatus }),
+        })
+      },
+    }
+    return {
+      port,
+      sent,
+      cards,
+      fail: () => { failCards = true },
+    }
+  }
+
+  it('advertises card.outbound and updates one status card by messageId', async () => {
+    const output = cardPort()
+    const adapter = new DingTalkChannelAdapter({ version: 'test', port: output.port, now: () => 999 })
+    expect(adapter.canUpdateTaskProgress).toBe(true)
+    expect(adapter.descriptor.capabilities.values).toContain('card.outbound')
+    expect(adapter.descriptor.extensions?.dingtalk).toMatchObject({ card: 'ai-card' })
+
+    const accepted = reduceTaskFold(undefined, GATEWAY_V1_FIXTURES.taskEvents[0]!, target(), { now: 10 }).state
+    const first = await adapter.renderTaskProgress(target(), taskFoldView(accepted), 'collapse')
+    expect(first).toMatchObject({ messageId: 'card-1', deliveredAt: 999 })
+    expect(output.cards[0]).toMatchObject({ op: 'create', flowStatus: '2' })
+    expect(output.cards[0]?.content).toContain('task-fixture-1')
+    expect(output.cards[0]?.content).toContain('已接收')
+
+    const completed = reduceTaskFold(accepted, GATEWAY_V1_FIXTURES.completedEvent, target(), { now: 20 }).state
+    const second = await adapter.renderTaskProgress(target(), taskFoldView(completed), 'collapse', 'card-1')
+    expect(second).toMatchObject({ messageId: 'card-1' })
+    expect(output.cards[1]).toMatchObject({ op: 'update', id: 'card-1', flowStatus: '3' })
+    expect(output.sent).toEqual([])
+  })
+
+  it('falls back to text once when card creation fails and stays in text mode', async () => {
+    const output = cardPort()
+    output.fail()
+    const adapter = new DingTalkChannelAdapter({ version: 'test', port: output.port })
+    const accepted = reduceTaskFold(undefined, GATEWAY_V1_FIXTURES.taskEvents[0]!, target(), { now: 10 }).state
+    const receipt = await adapter.renderTaskProgress(target(), taskFoldView(accepted), 'collapse')
+    expect(receipt.messageId).toBe('txt-1')
+    expect(output.cards).toHaveLength(0)
+    expect(output.sent).toHaveLength(1)
+    expect(output.sent[0]?.text).toContain('已接收')
+    expect(adapter.canUpdateTaskProgress).toBe(false)
+
+    await adapter.renderTaskProgress(target(), taskFoldView(accepted), 'collapse')
+    expect(output.sent).toHaveLength(2)
+    expect(output.cards).toHaveLength(0)
+  })
+
+  it('sends an immediate card or text receipt depending on card availability', async () => {
+    const card = cardPort()
+    const cardAdapter = new DingTalkChannelAdapter({ version: 'test', port: card.port })
+    await expect(cardAdapter.renderAcceptedReceipt(target(), {
+      requestId: 'req-1',
+      taskId: 'task-9',
+    })).resolves.toEqual({ mode: 'card', messageId: 'card-1' })
+    expect(card.cards[0]?.content).toContain('消息已抵达')
+    expect(card.cards[0]?.content).toContain('task-9')
+
+    const text = port()
+    const textAdapter = new DingTalkChannelAdapter({ version: 'test', port: text })
+    await expect(textAdapter.renderAcceptedReceipt(target(), {
+      requestId: 'req-2',
+      taskId: 'task-10',
+    })).resolves.toEqual({ mode: 'text' })
+    expect(text.sent[0]?.text).toContain('消息已抵达')
+    expect(text.sent[0]?.text).toContain('task-10')
+  })
+})

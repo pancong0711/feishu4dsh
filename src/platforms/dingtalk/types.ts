@@ -68,6 +68,21 @@ export interface DingTalkOutboundFile {
   readonly contentType?: string
 }
 
+/**
+ * DingTalk AI Card lifecycle status used by the public `msgContent` template.
+ * 1 PROCESSING / 2 INPUTING / 3 FINISHED / 4 EXECUTING / 5 FAILED.
+ */
+export type DingTalkCardFlowStatus = '1' | '2' | '3' | '4' | '5'
+
+/** Native AI Card activation mode for the DingTalk connector. */
+export type DingTalkCardMode = 'auto' | 'off'
+
+/** Content and lifecycle state for one native AI Card create/update. */
+export interface DingTalkCardContentInput {
+  readonly content: string
+  readonly flowStatus?: DingTalkCardFlowStatus
+}
+
 /** Outbound DingTalk primitives consumed by the SHE adapter. */
 export interface DingTalkRenderPort {
   sendText(
@@ -80,6 +95,13 @@ export interface DingTalkRenderPort {
     target: DingTalkSendTarget,
     file: DingTalkOutboundFile,
   ): Promise<{ readonly messageId?: string } | void>
+  /** Optional native AI Card create+deliver; messageId is the card outTrackId. */
+  sendCard?(
+    target: DingTalkSendTarget,
+    input: DingTalkCardContentInput,
+  ): Promise<{ readonly messageId?: string } | void>
+  /** Optional native AI Card update keyed by the outTrackId returned from sendCard. */
+  updateCard?(messageId: string, input: DingTalkCardContentInput): Promise<void>
 }
 
 export interface DingTalkTransportStatus {

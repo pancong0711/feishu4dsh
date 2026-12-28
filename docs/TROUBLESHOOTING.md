@@ -378,14 +378,17 @@ companion 托管时只传 env 文件路径；connector 前台运行，关闭 PWA
 | `DINGTALK_CLIENT_ID and DINGTALK_CLIENT_SECRET are required` | env 文件或进程环境缺凭据 | `dingtalk4dsh-gateway --check-config --env-file <path>`；确认文件为 0600 |
 | 群聊消息无响应 | 默认要求 @ 机器人 | 在群里 @ 机器人，或显式设置 `DINGTALK_REQUIRE_MENTION=false`；不要绕过平台 ACL |
 | `DingTalk reply webhook is unavailable for this target` | 收到消息后未保存 sessionWebhook，或回复目标已过期 | 重新在会话中发消息触发新回调；首期不做 OpenAPI 主动推送 |
-| `DingTalk text connector does not support card updates` | DSH 使用了卡片/流式卡片路径 | 将 DSH `output` 保持 `stream`；钉钉不提供可更新卡片，但文本/Markdown 与入站媒体均可用 |
+| `DingTalk text connector does not support card updates` | DSH 显式 `output: card` 路径调用通用卡片接口；默认 `output: stream` 已走 AI Card 流式刷新 | 将 DSH `output` 保持 `stream`（默认）；钉钉任务过程卡不需要 `output: card` |
+| 日志 `AI Card unavailable, falling back to text`，只有文本过程摘要 | 卡片权限/模板/投放目标不可用，或 `DINGTALK4DSH_CARD_MODE=off` | 检查钉钉应用互动卡片/AI 卡片权限、模板 ID、`robotCode` 与单聊/群聊目标；修复后重启 connector。自动降级路径会保留最终正文，不会丢消息 |
+| `dingtalk_card_target_unsupported` | 单聊缺 `senderId` 或群聊缺 `conversationId`，或 `robotCode` 为空 | 确认入站消息携带发送者/会话身份；配置 `DINGTALK_ROBOT_CODE` 或让 Stream payload 自带 robotCode |
+| `dingtalk_card_create_failed` / `dingtalk_card_update_failed` / `dingtalk_card_rate_limited` | 卡片模板不可用、无投放权限、QPS 限流或实例已失效 | 先用 `--check-config` 核对 `cardMode`/`cardTemplateId`；查 connector 日志中的上游 message；QPS 限流会自动退避 2s 重试一次 |
 | 状态中 `ok=false` 且 `she.lastError.code=she_capability_missing` | SHE 缺少 connector 必需能力 | 升级 SHE 或 connector；不要只看 HTTP 200 |
 | 多钉钉机器人路由串线 | 多个实例用了相同 `DINGTALK_CONNECTOR_ID` | 每个机器人实例配置唯一 `DINGTALK_CONNECTOR_ID`，且一实例一进程 |
 | env 文件权限不安全 | `config_file_insecure` | `chmod 600 <env-file>` 后重试 |
 
 钉钉 `sessionWebhook` 是临时回复通道，不进入 SHE 数据库/日志/prompt。当前能力：
 `text.inbound`、`text.outbound`、`markdown.outbound`；transport 支持入站下载时声明
-`file.inbound`、`image.inbound`；artifactReader + sendFile 可用时声明 `file.outbound`。
+`file.inbound`、`image.inbound`；artifactReader + sendFile 可用时声明 `file.outbound`；AI 卡片可用时声明 `card.outbound`。
 
 ## 钉钉入站附件排障
 
@@ -418,11 +421,14 @@ agent prompt；入站资源描述（`downloadCode`）仅写入 0600 spool 以支
 | Worker 子任务回复未单独出现 | 0.30.0 默认 `workerTaskDisplay=summary-only` | 设计行为：子任务只更新状态卡，正文/artifact 由根任务或 Coordinator 汇总；需显式开启 `workerTaskDisplay: 'visible'` 才带 `Worker: <id>` 单独发送 |
 | 飞书话题回复落入群聊根区 / 日志出现 `feishu_reply_anchor_missing` | 话题 RenderTarget 缺少 `replyTo.messageId`；0.30.2 起 connector 改为 fail-closed | 检查入站消息的 `messageId`/`threadId`、SHE 事件中的 `conversationKey` 与 connector 日志里的 `conversationId/threadId/replyTo.*`；确认升级到 0.30.2+。connector 不会再静默发到根区 |
 | 点击普通卡片提示“SHE 交互上下文已失效” / 日志 `card interaction ... rejected` | 卡片目标未持久化、进程重启且状态目录被清理，或 `chatId` 不匹配 | 保留 `FEISHU4DSH_TASK_STATE_DIR/card-targets/`；让用户重新发送命令生成新卡片。connector 已拒绝把该点击降级为群聊级 SHE 交互 |
-| 钉钉运行期间没有过程消息 | 旧版本或 `DINGTALK4DSH_PROGRESS_MODE=verbose` 之外仍按旧折叠逻辑 | 升级 0.30.2+；默认对 accepted/progress/tool/artifact 发送去重+throttle 摘要。检查 `DINGTALK4DSH_PROGRESS_THROTTLE_MS` 是否过大 |
-| 钉钉过程摘要过多 | 任务事件密集或 `DINGTALK4DSH_PROGRESS_THROTTLE_MS` 过小 | 调大 `DINGTALK4DSH_PROGRESS_THROTTLE_MS`（默认 500）；同一任务按进度签名去重，但多个 Worker 各自产生摘要 |
+| 钉钉运行期间没有过程消息 | 运行旧版本、仍在文本模式且节流过大，或进度模式/事件源配置异常 | 升级到含 AI 卡片与受理回执的版本；默认 `DINGTALK4DSH_PROGRESS_THROTTLE_MS=2000` 并最多发 6 条非终态文本摘要。检查 connector 日志中的卡片回退与 `DINGTALK4DSH_PROGRESS_MODE` |
+| 钉钉过程摘要过多 | 任务事件密集、卡片不可用且 `DINGTALK4DSH_PROGRESS_THROTTLE_MS` / `DINGTALK4DSH_PROGRESS_MAX_SUMMARIES` 配置过松 | 调大 `DINGTALK4DSH_PROGRESS_THROTTLE_MS`（默认 2000）或调小 `DINGTALK4DSH_PROGRESS_MAX_SUMMARIES`（默认 6）；同一任务按进度签名去重，但多个 Worker 各自产生摘要 |
 | Worker 最终正文/文件未单独出现 | 默认 `workerTaskDisplay=summary-only` | 设计行为：Worker 进度摘要仍会显示并带 `Worker:` 归属，但最终正文/artifact 由根任务/Coordinator 汇总；需显式设置 `FEISHU4DSH_WORKER_TASK_DISPLAY=visible` 或 `DINGTALK4DSH_WORKER_TASK_DISPLAY=visible` |
 | 终态消息没有任务头或标题显示 `未命名任务` | 上游事件缺 `title/seq/terminalEnvelope`，或运行旧 connector | 升级两侧；缺少 `title` 按规范回退 `未命名任务`，缺少 `seq` 显示 `#?`。检查 SHE 任务是否持久化了标题与 seq |
 | 未知 stage 导致任务中断 | 不应发生 | connector 必须原样显示未知 stage；若中断请报 bug |
 | `FEISHU4DSH_PROGRESS_MODE` 启动失败 | 配置值非法 | 只允许 `collapse` / `compact` / `verbose` |
 | `FEISHU4DSH_WORKER_TASK_DISPLAY` / `DINGTALK4DSH_WORKER_TASK_DISPLAY` 启动失败 | 配置值非法 | 只允许 `summary-only` / `visible` |
+| `DINGTALK4DSH_CARD_MODE` 启动失败 | 配置值非法 | 只允许 `auto` / `off` |
+| `DINGTALK4DSH_CARD_MAX_CONTENT_CHARS` / `DINGTALK4DSH_CARD_STREAM_INTERVAL_MS` 启动失败 | 数值低于下限 | 正文上限须 `>=200`（默认 8000）；流式刷新间隔须 `>=200`（默认 1000，平台建议 >=800） |
+| `DINGTALK4DSH_PROGRESS_MAX_SUMMARIES` 启动失败 | 配置值非法 | 须为 `>=1` 的整数（默认 6） |
 

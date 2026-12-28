@@ -20,6 +20,7 @@ import { createRequire } from 'node:module'
 import { splitWithCodeFences } from '../../util.js'
 import { DingTalkTransportError } from './errors.js'
 import { DingTalkFileApi } from './file-api.js'
+import { DingTalkCardApi } from './card-api.js'
 import {
   describeDingTalkNetworkError,
   postJsonToDingTalkWebhook,
@@ -27,6 +28,8 @@ import {
   type DingTalkWebhookResponse,
 } from './webhook-http.js'
 import type {
+  DingTalkCardContentInput,
+  DingTalkCardMode,
   DingTalkInboundMessage,
   DingTalkInboundResource,
   DingTalkOutboundFile,
@@ -91,6 +94,13 @@ export interface DingTalkStreamTransportOptions {
   readonly oapiBaseUrl?: string
   /** Host suffixes trusted for DingTalk-issued inbound download URLs. */
   readonly allowedDownloadHosts?: readonly string[]
+  /** Native AI Card mode; `auto` tries cards and falls back to text. */
+  readonly cardMode?: DingTalkCardMode
+  readonly cardTemplateId?: string
+  readonly cardMaxContentChars?: number
+  /** Injection seam for card API tests. */
+  readonly cardApi?: Pick<DingTalkCardApi, 'createAndDeliverCard' | 'updateCard'>
+    & Partial<Pick<DingTalkCardApi, 'streamCard'>>
 }
 
 interface WebhookTarget {
@@ -378,6 +388,12 @@ export class DingTalkStreamTransport implements DingTalkTransport {
   private readonly sendMinIntervalMs: number
   private readonly fileApi: Pick<DingTalkFileApi, 'sendFile'>
     & Partial<Pick<DingTalkFileApi, 'downloadMessageFile'>>
+  /** Present only when native AI Card mode is active. */
+  readonly sendCard?: (
+    target: DingTalkSendTarget,
+    input: DingTalkCardContentInput,
+  ) => Promise<{ readonly messageId?: string } | void>
+  readonly updateCard?: (messageId: string, input: DingTalkCardContentInput) => Promise<void>
 
   constructor(private readonly options: DingTalkStreamTransportOptions) {
     this.fetcher = options.fetch ?? fetch
@@ -403,6 +419,41 @@ export class DingTalkStreamTransport implements DingTalkTransport {
       ...(options.allowedDownloadHosts === undefined ? {} : { allowedDownloadHosts: options.allowedDownloadHosts }),
       fetch: this.fetcher,
     })
+    const cardApi = options.cardApi ?? ((options.cardMode ?? 'auto') === 'off'
+      ? undefined
+      : new DingTalkCardApi({
+          clientId: options.clientId,
+          clientSecret: options.clientSecret,
+          ...(options.robotCode === undefined ? {} : { robotCode: options.robotCode }),
+          ...(options.cardTemplateId === undefined ? {} : { templateId: options.cardTemplateId }),
+          ...(options.cardMaxContentChars === undefined ? {} : { maxContentChars: options.cardMaxContentChars }),
+          fetch: this.fetcher,
+          ...(options.report === undefined ? {} : { report: options.report }),
+          ...(options.now === undefined ? {} : { now: options.now }),
+          ...(options.apiBaseUrl === undefined ? {} : { apiBaseUrl: options.apiBaseUrl }),
+        }))
+    if (cardApi !== undefined) {
+      this.sendCard = async (target, input) => {
+        try {
+          const result = await this.enqueueSend(target.conversationId, async () =>
+            await cardApi.createAndDeliverCard(target, input))
+          this.lastError = null
+          return { messageId: result.outTrackId }
+        } catch (error) {
+          this.lastError = error instanceof Error ? error.message : String(error)
+          throw error
+        }
+      }
+      this.updateCard = async (messageId, input) => {
+        try {
+          await cardApi.updateCard(messageId, input)
+          this.lastError = null
+        } catch (error) {
+          this.lastError = error instanceof Error ? error.message : String(error)
+          throw error
+        }
+      }
+    }
   }
 
   private loadOfficialSdk(): DingTalkSdkModule {

@@ -50,6 +50,8 @@ export interface TaskFoldControllerOptions {
   readonly now?: () => number
   readonly onError?: (error: unknown) => void
   readonly maxStatusAttempts?: number
+  /** Cap on non-terminal text summaries (0 = unlimited); card channels ignore it. */
+  readonly maxTextStatusUpdates?: number
 }
 
 function terminalStatus(view: TaskProgressView): boolean {
@@ -86,11 +88,14 @@ export class TaskFoldController {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly queues = new Map<string, Promise<void>>()
   private readonly progressSignatures = new Map<string, string>()
-  private readonly progressSummariesSent = new Set<string>()
+  private readonly progressSummaryCounts = new Map<string, number>()
+  private readonly acceptedTextReceipts = new Set<string>()
+  private readonly pendingReceiptCards = new Map<string, string>()
   private readonly throttleMs: number
   private readonly historyLimit: number
   private readonly now: () => number
   private readonly maxStatusAttempts: number
+  private readonly maxTextStatusUpdates: number
   private stopped = false
 
   constructor(private readonly options: TaskFoldControllerOptions) {
@@ -98,6 +103,7 @@ export class TaskFoldController {
     this.historyLimit = options.historyLimit ?? 50
     this.now = options.now ?? Date.now
     this.maxStatusAttempts = options.maxStatusAttempts ?? 2
+    this.maxTextStatusUpdates = Math.max(0, options.maxTextStatusUpdates ?? 8)
   }
 
   private report(error: unknown): void {
@@ -119,6 +125,31 @@ export class TaskFoldController {
     await this.exclusive(event.taskId, async () => await this.acceptNow(event, target))
   }
 
+  /**
+   * Coordinate a user-visible accepted-message receipt with task folding.
+   *
+   * Runs in the same per-task serial queue as `accept()`. `create()` only runs
+   * when no task state exists yet; if the first task event already created a
+   * card/summary, the receipt is skipped to avoid a duplicate.
+   */
+  async noteAcceptedReceipt(
+    taskId: string,
+    create: () => Promise<{ readonly mode: 'card' | 'text'; readonly messageId?: string } | void>,
+  ): Promise<void> {
+    if (this.stopped) return
+    await this.exclusive(taskId, async () => {
+      const existing = this.states.get(taskId) ?? await this.options.store.load(taskId)
+      if (existing !== undefined) return
+      const receipt = await create()
+      if (receipt === undefined) return
+      if (receipt.mode === 'card' && receipt.messageId !== undefined) {
+        this.pendingReceiptCards.set(taskId, receipt.messageId)
+      } else {
+        this.acceptedTextReceipts.add(taskId)
+      }
+    })
+  }
+
   private async acceptNow(event: SheTaskEvent, target: RenderTarget): Promise<void> {
     const previous = await this.options.store.load(event.taskId)
     const result = reduceTaskFold(previous, event, target, {
@@ -126,12 +157,20 @@ export class TaskFoldController {
       now: this.now(),
     })
     if (!result.changed) return
-    await this.options.store.save(result.state)
-    this.states.set(event.taskId, result.state)
+    let state = result.state
+    const receiptCard = this.pendingReceiptCards.get(event.taskId)
+    if (receiptCard !== undefined) {
+      this.pendingReceiptCards.delete(event.taskId)
+      if (state.statusCardMessageId === undefined) {
+        state = { ...state, statusCardMessageId: receiptCard }
+      }
+    }
+    await this.options.store.save(state)
+    this.states.set(event.taskId, state)
 
     if (result.immediateEvent !== undefined) {
       try {
-        await this.options.renderer.renderImmediate(result.immediateEvent, result.state.target)
+        await this.options.renderer.renderImmediate(result.immediateEvent, state.target)
       } catch (error) {
         this.report(error)
       }
@@ -139,13 +178,13 @@ export class TaskFoldController {
     }
 
     const hasTerminalOutput = result.finalText !== undefined || result.finalArtifacts.length > 0
-    const view = taskFoldView(result.state)
+    const view = taskFoldView(state)
     const mustSendStatus = hasTerminalOutput || terminalStatus(view) || view.status === 'needs_attention'
     if (mustSendStatus) {
       await this.flushStatusNow(event.taskId)
     } else if (result.statusUpdate) {
       if (this.options.renderer.canUpdateStatus) {
-        if (result.state.statusCardMessageId === undefined) {
+        if (state.statusCardMessageId === undefined) {
           await this.flushStatusNow(event.taskId)
         } else {
           this.scheduleStatus(event.taskId)
@@ -157,14 +196,23 @@ export class TaskFoldController {
         const signature = progressSignature(view)
         if (this.progressSignatures.get(event.taskId) !== signature) {
           this.progressSignatures.set(event.taskId, signature)
-          // Text transports return no messageId, so track delivery separately
-          // from statusCardMessageId; otherwise every event would flush
-          // immediately and bypass the throttle.
-          if (!this.progressSummariesSent.has(event.taskId)) {
-            this.progressSummariesSent.add(event.taskId)
-            await this.flushStatusNow(event.taskId)
+          const receiptConsumed = this.acceptedTextReceipts.delete(event.taskId)
+          if (receiptConsumed && view.status === 'accepted') {
+            // The immediate text receipt already told the user the task was
+            // accepted; skip the duplicate accepted summary and count it
+            // toward the per-task summary budget.
+            this.progressSummaryCounts.set(event.taskId, 1)
           } else {
-            this.scheduleStatus(event.taskId)
+            const count = this.progressSummaryCounts.get(event.taskId) ?? 0
+            if (this.maxTextStatusUpdates > 0 && count >= this.maxTextStatusUpdates) {
+              // Budget exhausted: terminal/needs_attention still flushes below.
+            } else if (count === 0) {
+              this.progressSummaryCounts.set(event.taskId, 1)
+              await this.flushStatusNow(event.taskId)
+            } else {
+              this.progressSummaryCounts.set(event.taskId, count + 1)
+              this.scheduleStatus(event.taskId)
+            }
           }
         }
       }
@@ -173,8 +221,8 @@ export class TaskFoldController {
     if (hasTerminalOutput) {
       if (result.finalText !== undefined && !result.state.finalTextSent) {
         try {
-          await this.options.renderer.renderFinalText(result.state.target, result.finalText, result.state)
-          const marked = markFinalTextSent(await this.loadOr(event.taskId, result.state))
+          await this.options.renderer.renderFinalText(state.target, result.finalText, state)
+          const marked = markFinalTextSent(await this.loadOr(event.taskId, state))
           this.states.set(event.taskId, marked)
           await this.options.store.save(marked)
         } catch (error) {

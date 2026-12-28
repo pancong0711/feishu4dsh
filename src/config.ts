@@ -125,8 +125,16 @@ export interface Config {
   dingtalkClientId?: string
   /** DingTalk robot Client Secret / AppSecret. */
   dingtalkClientSecret?: string
-  /** DingTalk robot code for future native cards / proactive sends. */
+  /** DingTalk robot code for native cards / proactive sends. */
   dingtalkRobotCode?: string
+  /** DingTalk native AI Card mode: auto (fallback to text) or off. */
+  dingtalkCardMode?: 'auto' | 'off'
+  /** Optional custom DingTalk AI Card template id. */
+  dingtalkCardTemplateId?: string
+  /** Maximum characters rendered inside one DingTalk AI Card snapshot. */
+  dingtalkCardMaxContentChars?: number
+  /** Throttle for DSH streaming card refreshes, in ms. */
+  dingtalkCardStreamIntervalMs?: number
 
 }
 
@@ -176,6 +184,10 @@ export const Config = Schema.object({
   dingtalkClientId: Schema.string(),
   dingtalkClientSecret: Schema.string().role('secret'),
   dingtalkRobotCode: Schema.string(),
+  dingtalkCardMode: Schema.union(['auto', 'off']).default('auto'),
+  dingtalkCardTemplateId: Schema.string(),
+  dingtalkCardMaxContentChars: Schema.number().default(8_000),
+  dingtalkCardStreamIntervalMs: Schema.number().default(1_000),
 
 })
 
@@ -287,6 +299,10 @@ export function resolveConfig(config: Config): Required<Config> {
     dingtalkClientId: config.dingtalkClientId ?? '',
     dingtalkClientSecret: config.dingtalkClientSecret ?? '',
     dingtalkRobotCode: config.dingtalkRobotCode ?? '',
+    dingtalkCardMode: config.dingtalkCardMode ?? 'auto',
+    dingtalkCardTemplateId: config.dingtalkCardTemplateId ?? '',
+    dingtalkCardMaxContentChars: numberAtLeast(config.dingtalkCardMaxContentChars, 200, 8_000),
+    dingtalkCardStreamIntervalMs: numberAtLeast(config.dingtalkCardStreamIntervalMs, 200, 1_000),
 
   }
 }

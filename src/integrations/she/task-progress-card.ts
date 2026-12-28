@@ -137,6 +137,58 @@ export function taskProgressCard(view: TaskProgressView, mode: Exclude<TaskProgr
 }
 
 
+
+/**
+ * Platform-neutral Markdown projection of one folded task for native cards
+ * (DingTalk AI Card). It keeps the same identity/status/elapsed/error semantics
+ * as the Feishu card without depending on any Feishu card JSON shape.
+ */
+export function taskProgressCardMarkdown(
+  view: TaskProgressView,
+  mode: Exclude<TaskProgressMode, 'verbose'>,
+): string {
+  const stage = terminalStatus(view.status) ? undefined : stageLabel(view.currentStage)
+  const identity = [
+    `**task：** \`${view.taskId}\``,
+    `**标题：** ${normalizeTaskTerminalTitle(view.title)}`,
+    ...(view.seq === undefined ? [] : [`**任务编号：** #${String(view.seq)}`]),
+    ...(view.taskRef === undefined || view.taskRef === '' ? [] : [`**任务引用：** #${view.taskRef}`]),
+    ...(view.parentTaskId === undefined ? [] : [`**Parent：** \`${view.parentTaskId}\``]),
+    ...(view.rootTaskId === undefined ? [] : [`**Root：** \`${view.rootTaskId}\``]),
+    ...(view.resultPath === undefined || view.resultPath === '' ? [] : [`**Result path：** \`${view.resultPath}\``]),
+  ].join(' · ')
+  const statusLine = [
+    `**状态：** ${statusLabel(view.status)}`,
+    ...(stage === undefined ? [] : [`**阶段：** ${stage}`]),
+    ...(view.queuePosition === undefined ? [] : [`**排队：** #${String(view.queuePosition)}`]),
+    `**已耗时：** ${elapsedText(view)}`,
+  ].join(' · ')
+  const sections: string[] = [
+    `### ${taskTitle(view)}`,
+    identity,
+    statusLine,
+  ]
+  if (view.summary !== undefined && view.summary !== '') {
+    sections.push(`**摘要：** ${view.summary}`)
+  }
+  if (view.latestError !== undefined) {
+    sections.push(`**错误：** ${view.latestError.message}`)
+  }
+  if (mode === 'collapse' && view.history.length > 0) {
+    const recent = view.history.slice(-12)
+    const lines = recent.map(entry => `- ${entry.text}`)
+    const omitted = view.history.length - recent.length
+    if (omitted > 0) lines.push(`- …另有 ${String(omitted)} 条过程记录`)
+    sections.push(['**过程记录：**', ...lines].join('\n'))
+  }
+  if (view.artifactCount > 0) {
+    sections.push(view.finalArtifactCount > 0
+      ? `**产物：** 已生成 ${String(view.artifactCount)} 个，其中 ${String(view.finalArtifactCount)} 个为最终输出`
+      : `**产物：** 已生成 ${String(view.artifactCount)} 个过程产物`)
+  }
+  return sections.join('\n\n')
+}
+
 /** One concise text fallback when the status card cannot be updated. */
 export function taskProgressFallbackText(view: TaskProgressView): string {
   const stage = terminalStatus(view.status) ? undefined : stageLabel(view.currentStage)

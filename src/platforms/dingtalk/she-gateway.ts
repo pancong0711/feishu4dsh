@@ -113,6 +113,29 @@ export class DingTalkSheGateway {
           }
         },
       }),
+      ...(this.transport.sendCard === undefined || this.transport.updateCard === undefined ? {} : {
+        sendCard: async (target, input) => {
+          try {
+            const result = await this.transport.sendCard?.(target, input)
+            this.lastOutboundAt = Date.now()
+            this.lastTransportError = null
+            return result
+          } catch (error) {
+            this.lastTransportError = statusErrorOf(error, 'dingtalk_card_send_failed', '检查钉钉应用互动卡片权限、模板与投放目标')
+            throw error
+          }
+        },
+        updateCard: async (messageId, input) => {
+          try {
+            await this.transport.updateCard?.(messageId, input)
+            this.lastOutboundAt = Date.now()
+            this.lastTransportError = null
+          } catch (error) {
+            this.lastTransportError = statusErrorOf(error, 'dingtalk_card_update_failed', '检查钉钉 AI 卡片模板、实例状态与 QPS 限流')
+            throw error
+          }
+        },
+      }),
     }
     this.adapter = new DingTalkChannelAdapter({
       version: options.version,
@@ -121,6 +144,7 @@ export class DingTalkSheGateway {
       supportsInboundMedia: this.transport.downloadResource !== undefined,
       port: trackedPort,
       artifactReader: createSheArtifactReader(() => this.activeClient),
+      report: options.report,
     })
     const createClient = options.createClient ?? (config => createSheClient(config))
     this.runtime = new SheIntegrationRuntime({
@@ -136,6 +160,7 @@ export class DingTalkSheGateway {
       ...(options.config.workerTaskDisplay === undefined ? {} : { workerTaskDisplay: options.config.workerTaskDisplay }),
       ...(options.config.progressHistoryLimit === undefined ? {} : { taskFoldHistoryLimit: options.config.progressHistoryLimit }),
       ...(options.config.progressThrottleMs === undefined ? {} : { taskFoldThrottleMs: options.config.progressThrottleMs }),
+      ...(options.config.progressMaxSummaries === undefined ? {} : { taskFoldMaxTextSummaries: options.config.progressMaxSummaries }),
       ...(options.cursorStore === undefined ? {} : { cursorStore: options.cursorStore }),
       ...(options.taskFoldStore === undefined ? {} : { taskFoldStore: options.taskFoldStore }),
       onError: error => options.report(error instanceof DingTalkTransportError

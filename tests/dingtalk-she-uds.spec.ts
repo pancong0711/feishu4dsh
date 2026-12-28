@@ -179,18 +179,20 @@ describe('DingTalk → SHE gateway over real Unix socket client', () => {
       mentionedBot: true,
     })
     await waitFor(() => received !== undefined)
-    await waitFor(() => transport.sent.length === 1)
+    await waitFor(() => transport.sent.some(item => item.text === 'SHE reply to DingTalk'))
     expect(received).toMatchObject({
       kind: 'message',
       text: 'hello from DingTalk',
       conversation: { id: 'dingtalk:cid-1', kind: 'group' },
     })
     expect(receivedTarget).toBeDefined()
-    expect(transport.sent[0]).toMatchObject({
+    const reply = transport.sent.find(item => item.text === 'SHE reply to DingTalk')
+    expect(reply).toMatchObject({
       target: { conversationId: 'cid-1', replyToMessageId: 'dt-msg-1' },
       text: 'SHE reply to DingTalk',
       markdown: true,
     })
+    expect(transport.sent.some(item => item.text.includes('消息已抵达'))).toBe(true)
     await gateway.stop()
     eventResponse?.end()
   })

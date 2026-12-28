@@ -19,6 +19,12 @@ import {
   type ResolvedConnectorEnvironment,
 } from '../env-file.js'
 import type { TaskProgressMode } from '../../integrations/she/task-fold.js'
+import {
+  DEFAULT_DINGTALK_CARD_MAX_CONTENT_CHARS,
+  DEFAULT_DINGTALK_CARD_STREAM_INTERVAL_MS,
+  DEFAULT_DINGTALK_CARD_TEMPLATE_ID,
+} from './card-render.js'
+import type { DingTalkCardMode } from './types.js'
 import type { WorkerTaskDisplay } from '../../integrations/she/runtime.js'
 import {
   DEFAULT_INBOUND_ATTACHMENT_COUNT,
@@ -49,7 +55,13 @@ export interface DingTalkGatewayConfig {
   readonly progressMode?: TaskProgressMode
   readonly progressHistoryLimit?: number
   readonly progressThrottleMs?: number
+  readonly progressMaxSummaries?: number
   readonly workerTaskDisplay?: WorkerTaskDisplay
+  /** Native AI Card mode; `auto` falls back to text when the API is unavailable. */
+  readonly cardMode?: DingTalkCardMode
+  readonly cardTemplateId?: string
+  readonly cardMaxContentChars?: number
+  readonly cardStreamIntervalMs?: number
   /** Durable inbound spool directory; defaults beside the cursor file. */
   readonly inboundSpoolDir?: string
   /** Conservative sessionWebhook TTL in milliseconds. */
@@ -127,6 +139,12 @@ function progressModeOf(env: Record<string, string | undefined>): TaskProgressMo
   throw new DingTalkConfigError('DINGTALK4DSH_PROGRESS_MODE must be collapse, compact or verbose')
 }
 
+function cardModeOf(env: Record<string, string | undefined>): DingTalkCardMode {
+  const raw = valueOf(env, 'DINGTALK4DSH_CARD_MODE')?.toLowerCase() ?? 'auto'
+  if (raw === 'auto' || raw === 'off') return raw
+  throw new DingTalkConfigError('DINGTALK4DSH_CARD_MODE must be auto or off')
+}
+
 function workerTaskDisplayOf(env: Record<string, string | undefined>): WorkerTaskDisplay {
   const raw = valueOf(env, 'DINGTALK4DSH_WORKER_TASK_DISPLAY') ?? 'summary-only'
   if (raw === 'summary-only' || raw === 'visible') return raw
@@ -173,7 +191,13 @@ export function loadDingTalkGatewayConfig(
   const taskStateDir = absolutePathOf(env, 'DINGTALK4DSH_TASK_STATE_DIR') ?? join(dirname(cursorFile), 'tasks')
   const inboundSpoolDir = absolutePathOf(env, 'DINGTALK4DSH_INBOUND_SPOOL_DIR') ?? join(dirname(cursorFile), 'inbox')
   const progressHistoryLimit = positiveInteger(env, 'DINGTALK4DSH_PROGRESS_HISTORY_LIMIT', 1) ?? 50
-  const progressThrottleMs = positiveInteger(env, 'DINGTALK4DSH_PROGRESS_THROTTLE_MS', 0) ?? 500
+  const progressThrottleMs = positiveInteger(env, 'DINGTALK4DSH_PROGRESS_THROTTLE_MS', 0) ?? 2_000
+  const progressMaxSummaries = positiveInteger(env, 'DINGTALK4DSH_PROGRESS_MAX_SUMMARIES', 1) ?? 6
+  const cardTemplateId = valueOf(env, 'DINGTALK4DSH_CARD_TEMPLATE_ID') ?? DEFAULT_DINGTALK_CARD_TEMPLATE_ID
+  const cardMaxContentChars = positiveInteger(env, 'DINGTALK4DSH_CARD_MAX_CONTENT_CHARS', 200)
+    ?? DEFAULT_DINGTALK_CARD_MAX_CONTENT_CHARS
+  const cardStreamIntervalMs = positiveInteger(env, 'DINGTALK4DSH_CARD_STREAM_INTERVAL_MS', 200)
+    ?? DEFAULT_DINGTALK_CARD_STREAM_INTERVAL_MS
   const webhookTtlMs = positiveInteger(env, 'DINGTALK_SESSION_WEBHOOK_TTL_MS', 1) ?? 90 * 60 * 1_000
   const maxTextChars = positiveInteger(env, 'DINGTALK4DSH_MAX_TEXT_CHARS', 1) ?? 3_000
   const sendMaxAttempts = positiveInteger(env, 'DINGTALK4DSH_SEND_MAX_ATTEMPTS', 1) ?? 3
@@ -217,7 +241,12 @@ export function loadDingTalkGatewayConfig(
     progressMode: progressModeOf(env),
     progressHistoryLimit,
     progressThrottleMs,
+    progressMaxSummaries,
     workerTaskDisplay: workerTaskDisplayOf(env),
+    cardMode: cardModeOf(env),
+    cardTemplateId,
+    cardMaxContentChars,
+    cardStreamIntervalMs,
   }
 }
 
@@ -290,7 +319,12 @@ export function safeDingTalkConfigSummary(
     inboundAttachments: resolveDingTalkInboundAttachmentLimits(config),
     progressMode: config.progressMode ?? 'collapse',
     progressHistoryLimit: config.progressHistoryLimit ?? 50,
-    progressThrottleMs: config.progressThrottleMs ?? 500,
+    progressThrottleMs: config.progressThrottleMs ?? 2_000,
+    progressMaxSummaries: config.progressMaxSummaries ?? 6,
     workerTaskDisplay: config.workerTaskDisplay ?? 'summary-only',
+    cardMode: config.cardMode ?? 'auto',
+    cardTemplateId: config.cardTemplateId ?? DEFAULT_DINGTALK_CARD_TEMPLATE_ID,
+    cardMaxContentChars: config.cardMaxContentChars ?? DEFAULT_DINGTALK_CARD_MAX_CONTENT_CHARS,
+    cardStreamIntervalMs: config.cardStreamIntervalMs ?? DEFAULT_DINGTALK_CARD_STREAM_INTERVAL_MS,
   }
 }

@@ -662,11 +662,17 @@ export function createDshChannelPort(
         clientSecret: config.dingtalkClientSecret,
         report,
         ...(config.dingtalkRobotCode === '' ? {} : { robotCode: config.dingtalkRobotCode }),
+        cardMode: config.dingtalkCardMode,
+        ...(config.dingtalkCardTemplateId.trim() === '' ? {} : { cardTemplateId: config.dingtalkCardTemplateId }),
+        cardMaxContentChars: config.dingtalkCardMaxContentChars,
       }),
       authorization,
       requireMention: config.requireMention,
       report,
       maxInboundDownloadBytes: config.maxReceiveFileBytes,
+      cardStreaming: config.dingtalkCardMode !== 'off',
+      cardStreamIntervalMs: config.dingtalkCardStreamIntervalMs,
+      cardMaxContentChars: config.dingtalkCardMaxContentChars,
     })
   }
   return createFeishuPort(config, authorization, report, streamInitialText)

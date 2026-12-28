@@ -169,6 +169,8 @@ export interface SheIntegrationRuntimeOptions {
   readonly taskFoldStore?: TaskFoldStore
   readonly taskFoldHistoryLimit?: number
   readonly taskFoldThrottleMs?: number
+  /** Max non-terminal text summaries per task (0 = unlimited). */
+  readonly taskFoldMaxTextSummaries?: number
   /** Durable approvalId→Feishu message mapping; defaults to in-memory. */
   readonly approvalCardStore?: SheApprovalCardStore
   /** Durable rendered card messageId→RenderTarget mapping; defaults to in-memory. */
@@ -570,8 +572,11 @@ export class SheIntegrationRuntime {
     this.progressMode = options.progressMode ?? 'collapse'
     this.workerTaskDisplay = options.workerTaskDisplay ?? 'summary-only'
     if (this.progressMode !== 'verbose') {
+      const adapter = this.options.adapter
       const renderer: TaskFoldRenderer = {
-        canUpdateStatus: this.options.adapter.canUpdateTaskProgress === true,
+        get canUpdateStatus(): boolean {
+          return adapter.canUpdateTaskProgress === true
+        },
         renderStatus: async (target, view, mode, messageId) => {
           if (this.options.adapter.renderTaskProgress === undefined) {
             throw new Error('adapter does not implement task progress rendering')
@@ -673,6 +678,7 @@ export class SheIntegrationRuntime {
         mode: this.progressMode,
         ...(options.taskFoldHistoryLimit === undefined ? {} : { historyLimit: options.taskFoldHistoryLimit }),
         ...(options.taskFoldThrottleMs === undefined ? {} : { throttleMs: options.taskFoldThrottleMs }),
+        ...(options.taskFoldMaxTextSummaries === undefined ? {} : { maxTextStatusUpdates: options.taskFoldMaxTextSummaries }),
         onError: error => this.options.onError?.(error),
       })
     } else {
@@ -955,6 +961,7 @@ export class SheIntegrationRuntime {
         }
         const result = validMessageResult(await client.message(event))
         await this.renderResult(target, result, connectorId)
+        await this.renderAcceptedReceipt(target, result)
         if (result.accepted
           && result.taskId === undefined
           && result.topicId === undefined
@@ -1583,6 +1590,33 @@ export class SheIntegrationRuntime {
   private clearPendingTaskEvents(): void {
     for (const pending of this.pendingTaskEvents.values()) clearTimeout(pending.timer)
     this.pendingTaskEvents.clear()
+  }
+
+  /**
+   * Emit a user-visible receipt as soon as SHE accepts an ordinary message.
+   *
+   * The receipt is coordinated with the per-task fold queue so an event that
+   * races ahead of the HTTP result and the receipt can never create two
+   * status cards or two accepted summaries.
+   */
+  private async renderAcceptedReceipt(target: RenderTarget, result: GatewayMessageResult): Promise<void> {
+    if (!result.accepted || result.taskId === undefined) return
+    const adapter = this.options.adapter
+    if (adapter.renderAcceptedReceipt === undefined) return
+    const taskId = result.taskId
+    try {
+      const create = async () => await adapter.renderAcceptedReceipt!(target, {
+        requestId: result.requestId,
+        taskId,
+      })
+      if (this.foldController !== undefined) {
+        await this.foldController.noteAcceptedReceipt(taskId, create)
+      } else {
+        await create()
+      }
+    } catch (error) {
+      this.options.onError?.(error)
+    }
   }
 
   private async renderResult(

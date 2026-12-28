@@ -1,6 +1,6 @@
 # feishu4dsh / SHE 兼容矩阵
 
-> 更新：2026-12-27 ｜ 当前连接器版本：`0.30.2`
+> 更新：2026-12-28 ｜ 当前连接器版本：`0.31.0`
 > 机器可读声明：[`compatibility.json`](../compatibility.json)
 
 ## 1. 发布与依赖固定
@@ -29,6 +29,13 @@ tarball；发布快照同时提供 `compatibility.json` 与 `SHA256SUMS-feishu4d
 > 重启/缓存淘汰后可恢复，未知卡片拒绝降级为群聊级 SHE interaction；钉钉文本通道按签名去重 +
 > throttle 发送过程摘要，并新增 `FEISHU4DSH_WORKER_TASK_DISPLAY` / `DINGTALK4DSH_WORKER_TASK_DISPLAY`。
 
+> 2026-12-28：`0.31.0` 补齐钉钉端实时执行过程：新增 AI Card OpenAPI 客户端
+> （`createAndDeliver` / `update`、QPS 退避、正文裁剪）；普通消息受理后立即回执并把
+> `outTrackId` 交给任务折叠控制器复用；SHE 模式状态卡单卡刷新、DSH 模式 `stream()` 节流刷新
+> 同一张卡；卡片权限/模板/QPS 不可用时自动回退 throttle 文本摘要。新增
+> `DINGTALK4DSH_CARD_{MODE,TEMPLATE_ID,MAX_CONTENT_CHARS,STREAM_INTERVAL_MS}` 与
+> `DINGTALK4DSH_PROGRESS_MAX_SUMMARIES`，文本摘要节流默认调整为 2000ms。
+
 发布包必须由 `scripts/pack-connector-release.sh` 生成：先 `tsc -b` 产出 `lib/`，再
 `npm pack`；`SHA256SUMS` 只允许写 tarball basename，禁止写入宿主
 临时绝对路径。
@@ -37,7 +44,8 @@ tarball；发布快照同时提供 `compatibility.json` 与 `SHA256SUMS-feishu4d
 
 | feishu4dsh | `@she/client` | `@she/protocol` | gateway protocol | SHE packages release | 状态 / 能力 |
 |---|---|---|---|---|---|
-| `0.30.2` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 当前；飞书话题回复锚点 fail-closed、普通卡片目标持久化与安全降级、钉钉 throttle 过程摘要、Worker 展示配置 |
+| `0.31.0` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 当前；钉钉 AI Card 受理回执、SHE 状态卡单卡刷新、DSH 流式卡片、失败自动回退文本摘要 |
+| `0.30.2` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 已取代；飞书话题回复锚点 fail-closed、普通卡片目标持久化与安全降级、钉钉 throttle 过程摘要、Worker 展示配置 |
 | `0.30.1` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 已取代；SHE packages pin 升级、canonical `TaskTerminalEnvelope` helper、Task Origin 冲突 fail-closed、artifact 身份/Origin 与 artifact-first Worker 回归 |
 | `0.30.0` | `0.1.5` | `0.1.3` | `gateway.v1` | `v0.1.5-packages.1` | 已取代；任务目标路由/任务树继承、终态信封与状态卡完整身份、Worker 子任务默认抑制；新控制面加法字段结构兼容 |
 | `0.29.0` | `0.1.5` | `0.1.3` | `gateway.v1` | `v0.1.5-packages.1` | 已取代；飞书 + 钉钉入站附件上传（`/v1/attachments`）；dsh 双代适配 |
@@ -50,7 +58,7 @@ tarball；发布快照同时提供 `compatibility.json` 与 `SHA256SUMS-feishu4d
 
 ## 3. SHE control-plane 契约
 
-`0.30.2` 使用 SHE packages `v0.1.6-packages.1`（`@she/client 0.1.6` / `@she/protocol 0.1.4`；
+`0.31.0` 使用 SHE packages `v0.1.6-packages.1`（`@she/client 0.1.6` / `@she/protocol 0.1.4`；
 任务身份、Terminal helper、共享工作区与 Sandbox 事务类型同步到该发布集）。连接器依赖：
 
 - `gateway.v1` handshake / health / snapshot / NDJSON events；
@@ -128,13 +136,13 @@ SHE 侧本轮变更（sandbox 内 dsh `0.2.2-rc.5 → 0.3.0-rc.2`、下线 `dsh-
 | 目标路由 A2 | ✅ 已实现 | `taskTargets → conversationTargets → 任务树 → 唯一无冲突 topic 回退`；多窗口/无 connectorId PWA fail-closed + 诊断 |
 | 任务身份/终态 E1 | ✅ 已实现 | `TaskFoldState` schema-1 加法字段；`terminalEnvelope` 优先 + 同格式 fallback；状态卡/fallback 含完整 taskId |
 | Worker 子任务 E2 | ✅ 已实现 | 默认 `summary-only` 抑制 standalone 正文/artifact；显式 visible 时带 `Worker:` 归属；事件/artifact 幂等 |
-| 跨平台回归 | ✅ 通过 | Feishu + DingTalk 共享 runtime/task-fold；66 files / 685 tests |
-| 新 packages pin | ✅ 已升级 | `0.30.1/0.30.2` pin 到 SHE `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`），`package.json` / `pnpm-workspace.yaml` / `pnpm-lock.yaml` / `compatibility.json` 一致 |
+| 跨平台回归 | ✅ 通过 | Feishu + DingTalk 共享 runtime/task-fold；67 files / 705 tests |
+| 新 packages pin | ✅ 已升级 | `0.30.1/0.30.2/0.31.0` pin 到 SHE `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`），`package.json` / `pnpm-workspace.yaml` / `pnpm-lock.yaml` / `compatibility.json` 一致 |
 
 ## 6. 验证边界
 
 - `tsc -b`：通过；
-- Vitest：**66 files / 685 tests**（0.30.2；含 A2 目标路由、E1/E2 终态渲染、canonical protocol helper 门禁、artifact 身份/Origin、话题锚点 fail-closed、卡片目标持久化与钉钉过程摘要回归）；
+- Vitest：**67 files / 705 tests**（0.31.0；含 A2 目标路由、E1/E2 终态渲染、canonical protocol helper 门禁、artifact 身份/Origin、话题锚点 fail-closed、卡片目标持久化，以及钉钉 AI Card 状态卡/回执/DSH 流式/文本降级回归）；
 - **boot 级门禁**：`bash scripts/boot-smoke.sh`（用已安装宿主自身的 `composeEntries` 复现真实组合，断言无抛错的代际表达式、无可挂载的 `list_agents` 行、`not found` 类告警 ≤1）；已并入 `publish-snapshot.sh check`。
 - approval 专项使用 SHE 公开 approval fixtures 与真实 UDS HMAC header 兼容回归；
 - 真实 Feishu App + SHE control plane + agent runtime 联调仍需在两侧发布环境中执行；
@@ -252,3 +260,24 @@ feishu4dsh-tool-subagent-list-agents (…): disabled expression failed: cannot g
 - **配置**：`FEISHU4DSH_WORKER_TASK_DISPLAY` / `DINGTALK4DSH_WORKER_TASK_DISPLAY`
   （`summary-only` / `visible`，默认 `summary-only`，非法值启动失败）。
 - 验证：`tsc -b` ✓；Vitest **66 files / 685 tests** ✓；去敏快照门禁与 release tarball 见发布资产。
+
+## 11. 0.31.0 钉钉 AI 卡片实时执行过程（2026-12-28）
+
+- **API 客户端**：`card-api.ts` 封装企业应用 token、`POST /v1.0/card/instances/createAndDeliver`、
+  `PUT /v1.0/card/instances` 与 `PUT /v1.0/card/streaming`；群聊 `IM_GROUP` / 单聊 `IM_ROBOT`
+  投放模型、10 QPS 限流、`QpsLimit` 2s 退避重试与错误脱敏；`card-render.ts` 负责 Markdown
+  归一化、正文裁剪（默认 8000）与 `flowStatus` 映射。
+- **SHE 模式**：普通消息受理后立即回执（卡片初态或短文本）；`TaskFoldController` 的
+  `noteAcceptedReceipt()` 与 `accept()` 使用同 taskId 串行队列，事件先到/回执先到均不重复建卡；
+  状态卡创建后按 `outTrackId` 刷新，运行中 `flowStatus=2`、完成 `3`、失败/取消/中断 `5`；
+  卡片创建/更新失败当前事件即回退文本摘要，本进程后续保持文本模式。
+- **DSH 模式**：`DingTalkDshPort.stream()` 在卡片可用时创建一张卡并按
+  `DINGTALK4DSH_CARD_STREAM_INTERVAL_MS`（默认 1000ms）节流刷新，终态收口；正文超过卡片上限时
+  保留头尾摘要并补发完整 Markdown；卡片失败回退原缓冲后一次发送。
+- **文本降级**：`DINGTALK4DSH_PROGRESS_THROTTLE_MS` 默认 2000ms；
+  `DINGTALK4DSH_PROGRESS_MAX_SUMMARIES` 默认 6，限制每任务非终态文本摘要，终态不受限。
+- 配置：`DINGTALK4DSH_CARD_MODE`（`auto`/`off`）、`DINGTALK4DSH_CARD_TEMPLATE_ID`、
+  `DINGTALK4DSH_CARD_MAX_CONTENT_CHARS`、`DINGTALK4DSH_CARD_STREAM_INTERVAL_MS`，以及 Cordis
+  `dingtalkCard*` 四项；`--check-config` 摘要同步且不输出 secret。
+- 验证：`tsc -b` ✓；Vitest **67 files / 705 tests** ✓；真实钉钉租户卡片权限/模板/单聊群聊 E2E
+  与 QPS/长度实测仍待真机验证。

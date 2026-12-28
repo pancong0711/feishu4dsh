@@ -17,12 +17,19 @@ import {
   type RenderTarget,
 } from '@she/protocol'
 import type {
+  SheAcceptedReceipt,
+  SheAcceptedReceiptInput,
   SheGatewayAdapter,
   SheGatewayInboundSink,
   SheRenderReceipt,
 } from '../../integrations/she/adapter.js'
 import type { ConnectorCapability } from '../../connector/capabilities.js'
-import { taskProgressFallbackText, taskProgressNoticeText } from '../../integrations/she/task-progress-card.js'
+import {
+  taskProgressCardMarkdown,
+  taskProgressFallbackText,
+  taskProgressNoticeText,
+} from '../../integrations/she/task-progress-card.js'
+import { flowStatusForTaskStatus } from './card-render.js'
 import { isWorkerTaskIdentity, type TaskProgressMode, type TaskProgressView } from '../../integrations/she/task-fold.js'
 import { renderIntentAsText } from '../../integrations/she/text-render.js'
 import {
@@ -48,6 +55,7 @@ export interface DingTalkChannelAdapterOptions {
   /** True when the transport can download inbound robot media (file.inbound). */
   readonly supportsInboundMedia?: boolean
   readonly onTaskEvent?: SheGatewayAdapter['onTaskEvent']
+  readonly report?: (line: string) => void
   readonly now?: () => number
 }
 
@@ -69,7 +77,11 @@ function sendTargetOf(target: RenderTarget): DingTalkSendTarget {
     : undefined
   const conversationType = dingtalk?.conversationType === 'single' || dingtalk?.conversationType === 'group'
     ? dingtalk.conversationType
-    : undefined
+    : target.conversation.kind === 'dm'
+      ? 'single'
+      : target.conversation.kind === 'group'
+        ? 'group'
+        : undefined
   const senderId = typeof dingtalk?.senderId === 'string' && dingtalk.senderId !== '' ? dingtalk.senderId : undefined
   const robotCode = typeof dingtalk?.robotCode === 'string' && dingtalk.robotCode !== '' ? dingtalk.robotCode : undefined
   return {
@@ -90,16 +102,22 @@ const DINGTALK_BASE_CAPABILITIES: readonly ConnectorCapability[] = [
 
 export class DingTalkChannelAdapter implements SheGatewayAdapter {
   readonly descriptor: SheGatewayAdapter['descriptor']
-  /** DingTalk first phase only sends text; it cannot patch a status message. */
-  readonly canUpdateTaskProgress = false
+  private cardAvailable: boolean
   private sink: SheGatewayInboundSink | undefined
   private readonly now: () => number
   private readonly capabilities: readonly ConnectorCapability[]
 
+  /** True while the native AI Card path is configured and has not failed. */
+  get canUpdateTaskProgress(): boolean {
+    return this.cardAvailable
+  }
+
   constructor(private readonly options: DingTalkChannelAdapterOptions) {
     this.now = options.now ?? Date.now
+    this.cardAvailable = options.port.sendCard !== undefined && options.port.updateCard !== undefined
     this.capabilities = [
       ...DINGTALK_BASE_CAPABILITIES,
+      ...(this.cardAvailable ? ['card.outbound' as const] : []),
       ...(options.supportsInboundMedia === true ? ['file.inbound' as const, 'image.inbound' as const] : []),
       ...(options.artifactReader !== undefined && options.port.sendFile !== undefined
         ? ['file.outbound' as const]
@@ -111,7 +129,10 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
       version: options.version,
       capabilities: makeCapabilitySet(this.capabilities),
       extensions: {
-        dingtalk: { transport: 'stream' },
+        dingtalk: {
+          transport: 'stream',
+          ...(this.cardAvailable ? { card: 'ai-card' } : {}),
+        },
         ...(options.connectorId === undefined ? {} : { connectorId: options.connectorId }),
       },
     }
@@ -190,19 +211,15 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
     await this.options.onTaskEvent?.(event)
   }
 
-  /**
-   * Text-only task progress output.
-   *
-   * DingTalk cannot patch a status card, so the shared fold controller sends
-   * throttled mid-task summaries here (a terminal fallback for completed
-   * tasks). Each summary keeps task identity, current status and the latest
-   * observable step; Worker tasks carry explicit attribution while final
-   * Worker text/files still obey `workerTaskDisplay`.
-   */
-  async renderTaskProgress(
+  private reportCardFallback(error: unknown): void {
+    const detail = error instanceof Error ? error.message : String(error)
+    this.options.report?.(`dingtalk4dsh: AI Card unavailable, falling back to text: ${detail}`)
+  }
+
+  /** Text-only task progress output used when native AI Cards are unavailable. */
+  private async renderTaskProgressText(
     target: RenderTarget,
     view: TaskProgressView,
-    _mode: Exclude<TaskProgressMode, 'verbose'>,
   ): Promise<SheRenderReceipt> {
     const terminal = view.status === 'completed'
       || view.status === 'failed'
@@ -224,6 +241,88 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
       deliveredAt: this.now(),
       ...(delivered?.messageId === undefined ? {} : { messageId: delivered.messageId }),
     }
+  }
+
+  /**
+   * Native AI Card task progress, with one-way fallback to text.
+   *
+   * The first call creates+delivers one card; later calls patch the same card
+   * by outTrackId. If creation or update fails, this adapter permanently
+   * switches to text mode and immediately emits a text summary so the current
+   * event is not lost. The shared fold controller notices the capability
+   * change on the next event and applies its text throttle/dedupe limits.
+   */
+  async renderTaskProgress(
+    target: RenderTarget,
+    view: TaskProgressView,
+    mode: Exclude<TaskProgressMode, 'verbose'>,
+    messageId?: string,
+  ): Promise<SheRenderReceipt> {
+    if (this.cardAvailable) {
+      const flowStatus = flowStatusForTaskStatus(view.status)
+      const markdown = taskProgressCardMarkdown(view, mode)
+      const content = isWorkerTaskIdentity(view)
+        ? `**Worker：** ${view.sourceAgentId ?? 'worker'}\n\n${markdown}`
+        : markdown
+      try {
+        if (messageId !== undefined) {
+          await this.options.port.updateCard?.(messageId, { content, flowStatus })
+          return {
+            renderId: `task:${view.taskId}:status`,
+            sequence: view.lastSequence,
+            deliveredAt: this.now(),
+            messageId,
+          }
+        }
+        const delivered = await this.options.port.sendCard?.(sendTargetOf(target), { content, flowStatus })
+        if (delivered?.messageId === undefined) {
+          throw new Error('DingTalk card API returned no outTrackId')
+        }
+        return {
+          renderId: `task:${view.taskId}:status`,
+          sequence: view.lastSequence,
+          deliveredAt: this.now(),
+          messageId: delivered.messageId,
+        }
+      } catch (error) {
+        this.cardAvailable = false
+        this.reportCardFallback(error)
+      }
+    }
+    return await this.renderTaskProgressText(target, view)
+  }
+
+  /**
+   * Immediate user-visible acknowledgement after SHE accepts a message.
+   *
+   * With cards enabled this creates the task status card early; the fold
+   * controller attaches its outTrackId so the first task event updates the
+   * same card instead of creating a second one. Otherwise a short text
+   * receipt is sent and the fold controller suppresses the duplicate
+   * `task.accepted` summary.
+   */
+  async renderAcceptedReceipt(
+    target: RenderTarget,
+    receipt: SheAcceptedReceiptInput,
+  ): Promise<SheAcceptedReceipt> {
+    const text = `✅ 消息已抵达，任务 ${receipt.taskId} 已受理；正在准备执行…`
+    if (this.cardAvailable) {
+      try {
+        const delivered = await this.options.port.sendCard?.(sendTargetOf(target), {
+          content: `### ✅ 消息已抵达\n\n任务 \`${receipt.taskId}\` 已受理，正在准备执行…`,
+          flowStatus: '2',
+        })
+        if (delivered?.messageId === undefined) {
+          throw new Error('DingTalk card API returned no outTrackId')
+        }
+        return { mode: 'card', messageId: delivered.messageId }
+      } catch (error) {
+        this.cardAvailable = false
+        this.reportCardFallback(error)
+      }
+    }
+    await this.options.port.sendText(sendTargetOf(target), text, false)
+    return { mode: 'text' }
   }
 
   async stop(): Promise<void> {

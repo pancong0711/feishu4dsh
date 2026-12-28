@@ -28,7 +28,11 @@ feishu4dsh 的配置由 Cordis profile patch / settings 提供，凭据建议通
 | `requireMention` | `true` | 群聊是否必须 @ 机器人 |
 | `dingtalkClientId` | — | 钉钉机器人 Client ID / AppKey（`channel: dingtalk`） |
 | `dingtalkClientSecret` | — | 钉钉机器人 Client Secret / AppSecret；建议放 0600 env 文件 |
-| `dingtalkRobotCode` | — | 钉钉机器人 code；原生卡片/主动推送后续使用 |
+| `dingtalkRobotCode` | — | 钉钉机器人 code；出站文件、入站媒体下载与 AI 卡片投放使用；缺省时卡片投放回退 AppKey |
+| `dingtalkCardMode` | `auto` | `auto` 尝试原生 AI 卡片并失败回退文本；`off` 强制文本 |
+| `dingtalkCardTemplateId` | 空 → 公开模板 | 可选自定义 AI 卡片模板 ID（须支持 `msgContent`/`flowStatus`） |
+| `dingtalkCardMaxContentChars` | `8000` | 单张卡片正文上限（最小 200，低于平台约 10K 上限） |
+| `dingtalkCardStreamIntervalMs` | `1000` | DSH 流式卡片刷新间隔（最小 200，平台建议 ≥800） |
 
 ## 会话与工作区
 
@@ -249,7 +253,8 @@ feishu4dsh-gateway
 
 | feishu4dsh | @she/protocol | @she/client | gateway protocol | 备注 |
 |---|---|---|---|---|
-| 0.30.2 | 0.1.4 | 0.1.6 | `gateway.v1` | 当前；SHE `v0.1.6-packages.1`；飞书话题回复锚点 fail-closed、普通卡片目标持久化、钉钉 throttle 过程摘要、Worker 展示配置 |
+| 0.31.0 | 0.1.4 | 0.1.6 | `gateway.v1` | 当前；SHE `v0.1.6-packages.1`；钉钉 AI Card 受理回执/状态卡/DSH 流式刷新与文本自动降级 |
+| 0.30.2 | 0.1.4 | 0.1.6 | `gateway.v1` | 已取代；SHE `v0.1.6-packages.1`；飞书话题回复锚点 fail-closed、普通卡片目标持久化、钉钉 throttle 过程摘要、Worker 展示配置 |
 | 0.30.1 | 0.1.4 | 0.1.6 | `gateway.v1` | 已取代；A2 目标路由/任务树、canonical `TaskTerminalEnvelope` helper、状态卡身份与 Worker 默认只更新状态卡；artifact 身份/Origin fail-closed |
 | 0.30.0 | 0.1.3 | 0.1.5 | `gateway.v1` | 已取代；SHE `v0.1.5-packages.1`；任务目标路由/终态信封结构兼容层（新 packages 前） |
 | 0.29.0 | 0.1.3 | 0.1.5 | `gateway.v1` | 已取代；SHE `v0.1.5-packages.1`；飞书 + 钉钉入站附件上传（`/v1/attachments`）；真实 `@she/client.uploadAttachment` 门禁 |
@@ -337,9 +342,14 @@ dingtalk4dsh-gateway --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 | `DINGTALK_ALLOWED_CONVERSATION_IDS` | 空 | conversation id 白名单，逗号分隔 |
 | `DINGTALK_HEALTH_PORT` | 未启用 | 可选 `127.0.0.1` 状态端口 |
 | `DINGTALK4DSH_ENV_FILE` | 未设置 | 可选 0600 env 文件绝对路径；也可用 `--env-file` |
-| `DINGTALK4DSH_PROGRESS_MODE` | `collapse` | `collapse` / `compact` / `verbose`；文本通道按 throttle 发送过程摘要，终态发送紧凑状态摘要 |
+| `DINGTALK4DSH_PROGRESS_MODE` | `collapse` | `collapse` / `compact` / `verbose`；卡片为主，文本降级时按 throttle 发送过程摘要，终态发送紧凑状态摘要 |
 | `DINGTALK4DSH_PROGRESS_HISTORY_LIMIT` | `50` | 折叠历史上限（>=1） |
-| `DINGTALK4DSH_PROGRESS_THROTTLE_MS` | `500` | 文本过程/状态摘要节流（>=0）；同一任务按进度签名去重 |
+| `DINGTALK4DSH_PROGRESS_THROTTLE_MS` | `2000` | 过程卡片/文本摘要节流（>=0）；同一任务按进度签名去重 |
+| `DINGTALK4DSH_PROGRESS_MAX_SUMMARIES` | `6` | 每任务非终态文本摘要上限（>=1）；终态/needs_attention 不受限 |
+| `DINGTALK4DSH_CARD_MODE` | `auto` | `auto` / `off`；auto 尝试原生 AI 卡片，失败自动降级文本 |
+| `DINGTALK4DSH_CARD_TEMPLATE_ID` | 公开模板 `02fcf2f4-5e02-4a85-b672-46d1f715543e.schema` | 自定义 AI 卡片模板 ID（须支持 `msgContent`/`flowStatus`） |
+| `DINGTALK4DSH_CARD_MAX_CONTENT_CHARS` | `8000` | 卡片正文长度上限（>=200） |
+| `DINGTALK4DSH_CARD_STREAM_INTERVAL_MS` | `1000` | DSH 流式卡片刷新间隔（>=200，平台建议 >=800） |
 | `DINGTALK4DSH_WORKER_TASK_DISPLAY` | `summary-only` | `summary-only` / `visible`；Worker 最终正文/文件是否独立发送；过程摘要始终带 Worker 归属 |
 | `DINGTALK4DSH_TASK_STATE_DIR` | cursor 同目录 `tasks/` | TaskFoldState 持久化目录 |
 | `DINGTALK_ALLOWED_DOWNLOAD_HOSTS` | `dingtalk.com,aliyuncs.com,alicdn.com` | 机器人签名下载 URL 的 host 白名单，逗号分隔；校验 HTTPS 且拒绝内嵌凭据 |
@@ -360,7 +370,7 @@ dingtalk4dsh-gateway --status-json --env-file ~/.config/dingtalk4dsh/dingtalk4ds
 
 能力：`text.inbound`、`text.outbound`、`markdown.outbound`；transport 支持入站媒体下载时
 声明 `file.inbound`、`image.inbound`；artifactReader 与 `sendFile` 同时可用时声明
-`file.outbound`。卡片、审批、图片出站、reaction 和主动推送不声明支持；收到不支持的
+`file.outbound`；原生 AI 卡片可用时声明 `card.outbound`。审批、图片出站、reaction 和主动推送仍不声明支持；收到不支持的
 RenderIntent 时返回可读文本或明确错误，不静默丢弃。`sessionWebhook` 只在 connector 内存中
 用于回复，不写入状态、日志、SHE 数据库或 agent prompt。
 
@@ -376,18 +386,26 @@ RenderIntent 时返回可读文本或明确错误，不静默丢弃。`sessionWe
 - 失败（下载/限额/上传/旧 client 不支持）向原会话发明确错误，不提交只有占位符的消息；
 - 真机前提：企业内部应用/机器人需具备机器人消息文件下载权限，实际租户回调字段需联调确认。
 
-DingTalk 同样复用 SHE 任务折叠核心；由于文本能力不支持消息更新，采用 throttled 过程摘要：
+DingTalk 复用 SHE 任务折叠核心，并优先使用原生 AI 卡片（失败自动降级文本）：
 
+- 普通消息被 SHE 受理后立即回执：卡片可用时创建初态任务卡（`✅ 消息已抵达…`），后续
+  `task.accepted` 直接更新同一张卡；卡片不可用时发送一条短文本回执，并跳过随后重复的
+  `task.accepted` 摘要；
 - `task.accepted` / `task.progress` / `tool.call` / `artifact.created` 等状态更新：
-  首个更新立即发送一条紧凑摘要，后续按 `progressSignature` 去重并经
-  `DINGTALK4DSH_PROGRESS_THROTTLE_MS` 节流发送；摘要包含任务身份、阶段与最近可观察步骤；
-- `agent.delta(channel=text)` 继续累积为最终正文，不逐 token 发送；
-- 终态/needs_attention 立即发送紧凑状态摘要，最终正文只发送一次；
+  卡片模式下创建一张状态卡并按 `DINGTALK4DSH_PROGRESS_THROTTLE_MS` 更新，展示任务身份、
+  状态/阶段、耗时、最近步骤与折叠历史；`flowStatus` 运行中为 `2`、完成 `3`、失败/取消/中断 `5`；
+- 卡片 API 不可用或运行中失败（权限/模板/QPS）：当前事件立即回退为文本摘要，本进程后续
+  保持文本模式；文本通道使用 `progressSignature` 去重 + throttle，且每个任务非终态摘要最多
+  `DINGTALK4DSH_PROGRESS_MAX_SUMMARIES` 条；
+- `agent.delta(channel=text)` 继续累积为最终正文，不逐 token 发送；DSH 模式在卡片可用时把
+  流式正文每隔 `DINGTALK4DSH_CARD_STREAM_INTERVAL_MS` 刷新到同一张卡，卡片容量不足时保留
+  头尾摘要并补发完整文本；
+- 终态/needs_attention 立即更新卡片/发送紧凑状态摘要，最终正文只发送一次；
 - Worker 任务过程摘要带 `Worker: <sourceAgentId> · ` 归属；最终正文/文件仍由
   `workerTaskDisplay` 控制（默认 `summary-only` 抑制）；
 - final artifact 无文件能力时发送一次明确降级提示；
 - 关闭时只 flush 待发送计时器，不重复发送已交付的终态文本；
-- `DINGTALK4DSH_PROGRESS_MODE=verbose` 保留逐事件调试行为。
+- `DINGTALK4DSH_PROGRESS_MODE=verbose` 保留逐事件调试行为（仍受 Worker 可见性口径约束）。
 
 
 ### SHE 事件目标路由与终态展示（0.30.0 起，0.30.2 更新话题/卡片可靠性）

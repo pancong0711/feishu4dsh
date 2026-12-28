@@ -254,7 +254,9 @@ describe('DingTalk SHE gateway inbound attachments', () => {
         bytes: ZIP.byteLength,
       }],
     })
-    expect(transport.sent).toEqual([])
+    await waitFor(() => transport.sent.length === 1)
+    expect(transport.sent[0]).toMatchObject({ markdown: false })
+    expect(transport.sent[0]?.text).toContain('消息已抵达')
     expect(spool.entries.size).toBe(0)
     expect(gateway.status().capabilities).toEqual(expect.arrayContaining(['file.inbound', 'image.inbound']))
     await gateway.stop()
