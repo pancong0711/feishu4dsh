@@ -200,11 +200,19 @@ describe('DingTalk AI Card task progress', () => {
     }
   }
 
-  it('advertises card.outbound and updates one status card by messageId', async () => {
+  it('does not advertise card.outbound while still updating one status card by messageId', async () => {
     const output = cardPort()
     const adapter = new DingTalkChannelAdapter({ version: 'test', port: output.port, now: () => 999 })
     expect(adapter.canUpdateTaskProgress).toBe(true)
-    expect(adapter.descriptor.capabilities.values).toContain('card.outbound')
+    // Status cards are internal progress rendering, not the generic
+    // interactive card capability SHE uses to enable pickers/buttons.
+    expect(adapter.descriptor.capabilities.values).toEqual(expect.arrayContaining([
+      'text.inbound',
+      'text.outbound',
+      'markdown.outbound',
+    ]))
+    expect(adapter.descriptor.capabilities.values).toHaveLength(3)
+    expect(adapter.descriptor.capabilities.values).not.toContain('card.outbound')
     expect(adapter.descriptor.extensions?.dingtalk).toMatchObject({ card: 'ai-card' })
 
     const accepted = reduceTaskFold(undefined, GATEWAY_V1_FIXTURES.taskEvents[0]!, target(), { now: 10 }).state
@@ -219,6 +227,26 @@ describe('DingTalk AI Card task progress', () => {
     expect(second).toMatchObject({ messageId: 'card-1' })
     expect(output.cards[1]).toMatchObject({ op: 'update', id: 'card-1', flowStatus: '3' })
     expect(output.sent).toEqual([])
+  })
+
+  it('degrades generic CardRenderIntent to text and never calls sendCard', async () => {
+    const output = cardPort()
+    const adapter = new DingTalkChannelAdapter({ version: 'test', port: output.port, now: () => 42 })
+    expect(adapter.descriptor.capabilities.values).not.toContain('card.outbound')
+    const receipt = await adapter.render(target(), {
+      kind: 'card',
+      renderId: 'model-picker-1',
+      sequence: 3,
+      title: '选择 Team Agent 模型',
+      blocks: [{ type: 'list', items: [{ primary: 'model-a', secondary: '默认' }] }],
+      actions: [{ id: 'pick-model-a', label: '选择 model-a', value: 'model-a' }],
+    })
+    expect(receipt).toMatchObject({ renderId: 'model-picker-1', sequence: 3, deliveredAt: 42 })
+    expect(output.cards).toEqual([])
+    expect(output.sent).toHaveLength(1)
+    expect(output.sent[0]).toMatchObject({ markdown: true })
+    expect(output.sent[0]?.text).toContain('选择 Team Agent 模型')
+    expect(output.sent[0]?.text).toContain('[选择 model-a]')
   })
 
   it('falls back to text once when card creation fails and stays in text mode', async () => {

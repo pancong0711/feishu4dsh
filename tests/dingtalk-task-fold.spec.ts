@@ -392,6 +392,12 @@ describe('DingTalk task progress with native AI Cards', () => {
       taskFoldStore: new MemoryTaskFoldStore(),
     })
     await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    expect(gateway.status().capabilities).not.toContain('card.outbound')
+    expect(gateway.status().capabilities).toEqual(expect.arrayContaining([
+      'text.inbound',
+      'text.outbound',
+      'markdown.outbound',
+    ]))
     transport.emit({
       messageId: 'msg-card-1',
       conversationId: 'cid-card-1',

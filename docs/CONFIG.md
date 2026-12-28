@@ -253,7 +253,8 @@ feishu4dsh-gateway
 
 | feishu4dsh | @she/protocol | @she/client | gateway protocol | 备注 |
 |---|---|---|---|---|
-| 0.31.0 | 0.1.4 | 0.1.6 | `gateway.v1` | 当前；SHE `v0.1.6-packages.1`；钉钉 AI Card 受理回执/状态卡/DSH 流式刷新与文本自动降级 |
+| 0.31.1 | 0.1.4 | 0.1.6 | `gateway.v1` | 当前；SHE `v0.1.6-packages.1`；不声明 `card.outbound`（通用卡片/回调未实现），任务过程 AI Card 保留 |
+| 0.31.0 | 0.1.4 | 0.1.6 | `gateway.v1` | 已取代；钉钉 AI Card 受理回执/状态卡/DSH 流式刷新与文本自动降级（含 `card.outbound` 误报） |
 | 0.30.2 | 0.1.4 | 0.1.6 | `gateway.v1` | 已取代；SHE `v0.1.6-packages.1`；飞书话题回复锚点 fail-closed、普通卡片目标持久化、钉钉 throttle 过程摘要、Worker 展示配置 |
 | 0.30.1 | 0.1.4 | 0.1.6 | `gateway.v1` | 已取代；A2 目标路由/任务树、canonical `TaskTerminalEnvelope` helper、状态卡身份与 Worker 默认只更新状态卡；artifact 身份/Origin fail-closed |
 | 0.30.0 | 0.1.3 | 0.1.5 | `gateway.v1` | 已取代；SHE `v0.1.5-packages.1`；任务目标路由/终态信封结构兼容层（新 packages 前） |
@@ -370,7 +371,9 @@ dingtalk4dsh-gateway --status-json --env-file ~/.config/dingtalk4dsh/dingtalk4ds
 
 能力：`text.inbound`、`text.outbound`、`markdown.outbound`；transport 支持入站媒体下载时
 声明 `file.inbound`、`image.inbound`；artifactReader 与 `sendFile` 同时可用时声明
-`file.outbound`；原生 AI 卡片可用时声明 `card.outbound`。审批、图片出站、reaction 和主动推送仍不声明支持；收到不支持的
+`file.outbound`。**不声明 `card.outbound`**：钉钉 AI Card 目前只用于内部任务进度状态卡
+（`canUpdateTaskProgress` + `extensions.dingtalk.card='ai-card'`）；通用 `CardRenderIntent`
+仍降级为文本，`TOPIC_CARD` 交互回调未实现。审批、图片出站、reaction 和主动推送仍不声明支持；收到不支持的
 RenderIntent 时返回可读文本或明确错误，不静默丢弃。`sessionWebhook` 只在 connector 内存中
 用于回复，不写入状态、日志、SHE 数据库或 agent prompt。
 
@@ -405,7 +408,9 @@ DingTalk 复用 SHE 任务折叠核心，并优先使用原生 AI 卡片（失�
   `workerTaskDisplay` 控制（默认 `summary-only` 抑制）；
 - final artifact 无文件能力时发送一次明确降级提示；
 - 关闭时只 flush 待发送计时器，不重复发送已交付的终态文本；
-- `DINGTALK4DSH_PROGRESS_MODE=verbose` 保留逐事件调试行为（仍受 Worker 可见性口径约束）。
+- `DINGTALK4DSH_PROGRESS_MODE=verbose` 保留逐事件调试行为（仍受 Worker 可见性口径约束）；
+- **能力边界**：AI Card 仅用于任务进度状态卡，不广告 `card.outbound`；通用 `CardRenderIntent` 仍转文本，
+  SHE 在钉钉侧的交互式 `/model` 等卡片选择器保持禁用（连接器不会发出不可点击的按钮）。
 
 
 ### SHE 事件目标路由与终态展示（0.30.0 起，0.30.2 更新话题/卡片可靠性）

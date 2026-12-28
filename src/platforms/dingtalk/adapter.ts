@@ -107,7 +107,13 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
   private readonly now: () => number
   private readonly capabilities: readonly ConnectorCapability[]
 
-  /** True while the native AI Card path is configured and has not failed. */
+  /**
+   * True while native AI Cards are available for task-progress status cards.
+   *
+   * This is an internal status-card capability only. Generic `card.outbound`
+   * stays unadvertised until `render(CardRenderIntent)` renders interactively
+   * and `TOPIC_CARD` callbacks are mapped to SHE interactions.
+   */
   get canUpdateTaskProgress(): boolean {
     return this.cardAvailable
   }
@@ -117,7 +123,10 @@ export class DingTalkChannelAdapter implements SheGatewayAdapter {
     this.cardAvailable = options.port.sendCard !== undefined && options.port.updateCard !== undefined
     this.capabilities = [
       ...DINGTALK_BASE_CAPABILITIES,
-      ...(this.cardAvailable ? ['card.outbound' as const] : []),
+      // Deliberately no `card.outbound`: the transport can create+update task
+      // status cards, but it still flattens generic CardRenderIntent to text
+      // and has no TOPIC_CARD interaction callback. Advertising it would make
+      // SHE enable interactive pickers whose buttons cannot be clicked.
       ...(options.supportsInboundMedia === true ? ['file.inbound' as const, 'image.inbound' as const] : []),
       ...(options.artifactReader !== undefined && options.port.sendFile !== undefined
         ? ['file.outbound' as const]

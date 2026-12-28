@@ -97,7 +97,7 @@ bash scripts/install-user-services.sh --enable
 | SHE 直连模式 | standalone `feishu4dsh-gateway`：普通消息直传 SHE、事件游标/快照恢复、RenderIntent/卡片/审批/artifact 文件；消费 SHE 顶层审批事件并支持权限/任务执行审批卡与 resolve/cancel；任务事件按 `taskId → conversationKey → 任务树 → 唯一无冲突 topic 回退` 路由，多窗口同 topic 时 fail-closed 并报诊断；不需要 `/she` |
 | 任务进度折叠 | SHE 任务按 taskId 聚合；Feishu 用可更新状态卡，DingTalk 优先原生 AI 卡片单卡刷新（失败自动回退节流文本摘要）；终态正文带 `任务已完成 · 任务编号 #<seq> · task <id> · <title>` 头，状态卡含完整 taskId/标题/Parent/Root/Result path；Worker 子任务默认只更新状态卡不单独弹出；最终正文/final artifact 各发送一次 |
 | 多平台选择 | `channel: feishu`（默认）/ `channel: dingtalk`；同一套 connector identity、capability、状态和 DSH/SHE backend |
-| 钉钉通道 | DSH 与 SHE 均可接入 DingTalk Stream Mode；文本/Markdown 双向、AI 卡片过程刷新与回执、入站文件/图片/音视频与出站文件；审批/图片出站仍明确降级 |
+| 钉钉通道 | DSH 与 SHE 均可接入 DingTalk Stream Mode；文本/Markdown 双向、AI 卡片任务过程刷新与回执、入站文件/图片/音视频与出站文件；不声明通用 `card.outbound`，交互式选择器/审批/图片出站仍明确降级 |
 
 ## SHE 模式快速开始
 
@@ -116,8 +116,9 @@ feishu4dsh-gateway
 - 普通文本 → SHE `GatewayMessageEvent`，直接进入 SHE；
 - SHE 顶层 `approval` 事件 → 飞书权限/任务执行审批卡；按钮只提交 canonical once option，
   点击后按真实 `feishu:<open_id>` actor 调用 resolve/cancel（配置 HMAC 密钥时签名）；
-- 0.31.0：钉钉原生 AI 卡片过程刷新（消息受理回执、SHE 状态卡单卡更新、DSH 流式卡片、
-  卡片权限/模板不可用时自动回退节流文本摘要）；同时保持 dsh `0.2.1-rc.2` / `0.3.0-rc.2`
+- 0.31.1：修正钉钉能力广告——通用卡片渲染与 `TOPIC_CARD` 回调实现前不声明 `card.outbound`，
+  避免 SHE 在钉钉启用不可点击的交互式选择器；任务过程 AI 卡片（受理回执、SHE 状态卡、
+  DSH 流式刷新、失败自动回退文本摘要）保持不变；保持 dsh `0.2.1-rc.2` / `0.3.0-rc.2`
   双代适配与 SHE packages `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`）；
   详见 `docs/CONFIG.md`；
 - 任务目标路由优先 `taskTargets → conversationTargets`，再沿 `parentTaskId/rootTaskId` 继承；

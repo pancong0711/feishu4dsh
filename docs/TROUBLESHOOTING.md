@@ -388,7 +388,7 @@ companion 托管时只传 env 文件路径；connector 前台运行，关闭 PWA
 
 钉钉 `sessionWebhook` 是临时回复通道，不进入 SHE 数据库/日志/prompt。当前能力：
 `text.inbound`、`text.outbound`、`markdown.outbound`；transport 支持入站下载时声明
-`file.inbound`、`image.inbound`；artifactReader + sendFile 可用时声明 `file.outbound`；AI 卡片可用时声明 `card.outbound`。
+`file.inbound`、`image.inbound`；artifactReader + sendFile 可用时声明 `file.outbound`。**不声明 `card.outbound`**：AI Card 目前只用于任务进度状态卡；通用卡片渲染与 `TOPIC_CARD` 回调未实现。
 
 ## 钉钉入站附件排障
 
@@ -431,4 +431,5 @@ agent prompt；入站资源描述（`downloadCode`）仅写入 0600 spool 以支
 | `DINGTALK4DSH_CARD_MODE` 启动失败 | 配置值非法 | 只允许 `auto` / `off` |
 | `DINGTALK4DSH_CARD_MAX_CONTENT_CHARS` / `DINGTALK4DSH_CARD_STREAM_INTERVAL_MS` 启动失败 | 数值低于下限 | 正文上限须 `>=200`（默认 8000）；流式刷新间隔须 `>=200`（默认 1000，平台建议 >=800） |
 | `DINGTALK4DSH_PROGRESS_MAX_SUMMARIES` 启动失败 | 配置值非法 | 须为 `>=1` 的整数（默认 6） |
+| 钉钉只收到 `/model` 选项文本、没有可点击选择器 | 预期行为：连接器不声明 `card.outbound` | 当前 AI Card 仅用于任务进度状态卡；通用 `CardRenderIntent` 尚未原生渲染、`TOPIC_CARD` 回调未实现，待实现后再启用交互式选择器 |
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.31.1 (2026-12-28)
+
+**修复钉钉 `card.outbound` 能力广告误报**
+
+- **跨仓库兼容问题**：0.31.0 在 AI Card 可用时向 `descriptor.capabilities` 广告 `card.outbound`，但通用 `CardRenderIntent` 仍由 `renderIntentAsText()` 压成纯文本，且未实现 `TOPIC_CARD` 回调到 SHE interaction 的映射。SHE 按 `card.outbound` 启用交互式 `/model` 选择器后，钉钉用户会收到不可点击的文本选项并失去“不支持交互式选择器”的明确提示。
+- **修复（方案 A）**：`DingTalkChannelAdapter` 不再广告 `card.outbound`；任务进度 AI Card 继续通过 `canUpdateTaskProgress` 与 `extensions.dingtalk.card='ai-card'` 工作，状态卡创建/更新、受理回执与失败文本回退不变；通用 `CardRenderIntent` 保持文本降级。
+- **测试**：新增能力诚实性与通用卡片降级回归——卡片可用时能力集仅 `text.inbound/text.outbound/markdown.outbound`，通用 `CardRenderIntent` 只调用 `sendText` 不调用 `sendCard`；SHE 卡片模式集成测试断言 `gateway.status().capabilities` 不含 `card.outbound`。
+- **文档**：`docs/CONFIG.md`、`docs/TROUBLESHOOTING.md`、`README.md`、`docs/ARCHITECTURE.md` 及去敏桩明确“AI Card 仅用于任务进度状态卡，不声明 `card.outbound`”。
+- 依赖保持 SHE packages `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`）。
+- 验证：`tsc -b` ✓；Vitest **67 files / 706 tests** ✓；去敏快照门禁通过。
+
 ## 0.31.0 (2026-12-28)
 
 **钉钉原生 AI 卡片实时执行过程与受理回执**

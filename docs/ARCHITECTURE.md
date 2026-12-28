@@ -117,7 +117,7 @@ Connector Core
 | `src/host.ts` | dsh 宿主服务的窄契约（唯一适配面） | —（dsh 特有） |
 | `src/runtime.ts` | Cordis `apply`：bootstrap、settings、端口装配、拆卸 | —（dsh 特有） |
 | `src/integrations/she/**` | SHE `gateway.v1` 适配库：config/client、消息/命令/交互映射、入站附件上传桥（`inbound-attachments`）、RenderIntent→飞书、artifact、事件 cursor/快照恢复、任务树/conversationKey 目标路由、任务进度折叠与终态信封（`task-fold*` / `task-terminal` / `protocol-compat`）、普通消息受理回执与状态卡协调、审批事件/卡片/动作（`approval-*`）；只依赖 `@she/protocol`/`@she/client` 与公开 HTTP 契约，不承载 SHE 业务状态 | 外置 control-plane channel adapter |
-| `src/platforms/dingtalk/**` | DingTalk Stream Mode 平台层：SDK、文本/文件/图片/音视频/富文本消息归一化、入站 `messageFiles/download`（robotCode + host 白名单 + 流式限额）、耐久入站 spool/同会话 FIFO、TTL sessionWebhook target registry、机器人 OpenAPI 文件上传/发送、AI Card OpenAPI（createAndDeliver/update + QPS 退避 + 文本自动降级）、DSH 流式卡片与缓冲回退、SHE adapter（复用共享附件管线）、DSH ChannelPort（`downloadResource`）、headless CLI/status；SessionWebhook 原文不进入 SHE | 钉钉平台 adapter |
+| `src/platforms/dingtalk/**` | DingTalk Stream Mode 平台层：SDK、文本/文件/图片/音视频/富文本消息归一化、入站 `messageFiles/download`（robotCode + host 白名单 + 流式限额）、耐久入站 spool/同会话 FIFO、TTL sessionWebhook target registry、机器人 OpenAPI 文件上传/发送、AI Card OpenAPI（createAndDeliver/update + QPS 退避 + 文本自动降级；仅任务进度卡，不声明 `card.outbound`）、DSH 流式卡片与缓冲回退、SHE adapter（复用共享附件管线）、DSH ChannelPort（`downloadResource`）、headless CLI/status；SessionWebhook 原文不进入 SHE | 钉钉平台 adapter |
 
 ## 4. 能力映射：Hermes 飞书适配器 → 本插件
 
