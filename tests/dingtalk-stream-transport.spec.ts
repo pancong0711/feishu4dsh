@@ -480,9 +480,25 @@ describe('DingTalk Stream transport', () => {
     await transport.stop()
   })
 
-  it('fails clearly when inbound media download has no robotCode or file API support', async () => {
+  it('falls back to the clientId as robotCode and fails clearly when download is unavailable', async () => {
+    const downloads: unknown[] = []
     const withoutRobot = new DingTalkStreamTransport({
-      clientId: 'id',
+      clientId: 'ding-talk-app-key',
+      clientSecret: 'secret',
+      loadSdk: sdkModule,
+      fileApi: {
+        async sendFile() { return undefined },
+        async downloadMessageFile(input) {
+          downloads.push(input)
+          return Buffer.from('file-bytes')
+        },
+      },
+    })
+    await expect(withoutRobot.downloadResource('dc-1')).resolves.toEqual(Buffer.from('file-bytes'))
+    expect(downloads).toEqual([{ downloadCode: 'dc-1', robotCode: 'ding-talk-app-key' }])
+
+    const withoutAnyRobotCode = new DingTalkStreamTransport({
+      clientId: '',
       clientSecret: 'secret',
       loadSdk: sdkModule,
       fileApi: {
@@ -490,7 +506,7 @@ describe('DingTalk Stream transport', () => {
         async downloadMessageFile() { return Buffer.from('unused') },
       },
     })
-    await expect(withoutRobot.downloadResource('dc-1'))
+    await expect(withoutAnyRobotCode.downloadResource('dc-1'))
       .rejects.toMatchObject({ code: 'dingtalk_inbound_robot_code_missing' })
 
     const withoutDownload = new DingTalkStreamTransport({

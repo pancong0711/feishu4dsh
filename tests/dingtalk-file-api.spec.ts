@@ -173,6 +173,125 @@ describe('DingTalk file API', () => {
     })
   })
 
+  it('upgrades DingTalk http OSS download URLs to HTTPS before downloading', async () => {
+    const captured: CapturedRequest[] = []
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      const text = String(url)
+      captured.push({ url: text, init })
+      if (text.endsWith('/v1.0/oauth2/accessToken')) return json({ accessToken: 'api-token', expireIn: 7_200 })
+      if (text.endsWith('/v1.0/robot/messageFiles/download')) {
+        return json({
+          downloadUrl: 'http://bucket.oss-cn-zhangjiakou.aliyuncs.com/yundisk0/file.zip?Expires=1&Signature=sig',
+        })
+      }
+      if (text.startsWith('https://bucket.oss-cn-zhangjiakou.aliyuncs.com/')) {
+        return new Response(Buffer.from('zip-file-bytes'), { status: 200 })
+      }
+      return json({ code: 'not_found', message: text }, 404)
+    }) as typeof fetch
+    const api = new DingTalkFileApi({
+      clientId: 'client-id',
+      clientSecret: TEST_CLIENT_SECRET,
+      fetch: fetcher,
+      apiBaseUrl: 'https://api.example',
+    })
+    const bytes = await api.downloadMessageFile({ downloadCode: 'dc-http', robotCode: 'robot-1', maxBytes: 100 })
+    expect(bytes.toString()).toBe('zip-file-bytes')
+    expect(captured.map(item => item.url)).toEqual([
+      'https://api.example/v1.0/oauth2/accessToken',
+      'https://api.example/v1.0/robot/messageFiles/download',
+      'https://bucket.oss-cn-zhangjiakou.aliyuncs.com/yundisk0/file.zip?Expires=1&Signature=sig',
+    ])
+    expect(captured[2]?.init?.redirect).toBe('manual')
+  })
+
+  it('falls back to the original http OSS URL when the HTTPS upgrade fails', async () => {
+    const captured: CapturedRequest[] = []
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      const text = String(url)
+      captured.push({ url: text, init })
+      if (text.endsWith('/v1.0/oauth2/accessToken')) return json({ accessToken: 'api-token', expireIn: 7_200 })
+      if (text.endsWith('/v1.0/robot/messageFiles/download')) {
+        return json({ downloadUrl: 'http://bucket.oss-cn-zhangjiakou.aliyuncs.com/yundisk0/file.zip' })
+      }
+      if (text.startsWith('https://bucket.oss-cn-zhangjiakou.aliyuncs.com/')) {
+        throw new Error('TLS handshake failed for signed URL')
+      }
+      if (text.startsWith('http://bucket.oss-cn-zhangjiakou.aliyuncs.com/')) {
+        return new Response(Buffer.from('zip-file-bytes'), { status: 200 })
+      }
+      return json({ code: 'not_found', message: text }, 404)
+    }) as typeof fetch
+    const api = new DingTalkFileApi({
+      clientId: 'client-id',
+      clientSecret: TEST_CLIENT_SECRET,
+      fetch: fetcher,
+      apiBaseUrl: 'https://api.example',
+    })
+    const bytes = await api.downloadMessageFile({ downloadCode: 'dc-fallback', robotCode: 'robot-1', maxBytes: 100 })
+    expect(bytes.toString()).toBe('zip-file-bytes')
+    expect(captured.filter(item => item.init?.method === 'GET').map(item => item.url)).toEqual([
+      'https://bucket.oss-cn-zhangjiakou.aliyuncs.com/yundisk0/file.zip',
+      'http://bucket.oss-cn-zhangjiakou.aliyuncs.com/yundisk0/file.zip',
+    ])
+  })
+
+  it('rejects non-HTTP(S) schemes, embedded credentials and redirects to untrusted hosts', async () => {
+    const invalidUrls = [
+      'ftp://down.dingtalk.com/files/dc-1',
+      'https://user:secret-pass@down.dingtalk.com/files/dc-1',
+    ]
+    for (const invalid of invalidUrls) {
+      const fetcher = (async (url: string | URL | Request) => {
+        const text = String(url)
+        if (text.endsWith('/v1.0/oauth2/accessToken')) return json({ accessToken: 'api-token', expireIn: 7_200 })
+        if (text.endsWith('/v1.0/robot/messageFiles/download')) return json({ downloadUrl: invalid })
+        return json({ code: 'not_found' }, 404)
+      }) as typeof fetch
+      const api = new DingTalkFileApi({
+        clientId: 'client-id',
+        clientSecret: TEST_CLIENT_SECRET,
+        fetch: fetcher,
+        apiBaseUrl: 'https://api.example',
+      })
+      let message = ''
+      try {
+        await api.downloadMessageFile({ downloadCode: 'dc-bad', robotCode: 'robot-1' })
+      } catch (error) {
+        expect(error).toMatchObject({ code: 'dingtalk_inbound_download_url_invalid' })
+        message = error instanceof Error ? error.message : String(error)
+      }
+      expect(message).not.toContain('secret-pass')
+      expect(message).not.toContain('dc-1')
+    }
+
+    const captured: CapturedRequest[] = []
+    const redirectingFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const text = String(url)
+      captured.push({ url: text, init })
+      if (text.endsWith('/v1.0/oauth2/accessToken')) return json({ accessToken: 'api-token', expireIn: 7_200 })
+      if (text.endsWith('/v1.0/robot/messageFiles/download')) {
+        return json({ downloadUrl: 'https://down.dingtalk.com/files/dc-1' })
+      }
+      if (text === 'https://down.dingtalk.com/files/dc-1') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://169.254.169.254/latest/meta-data' },
+        })
+      }
+      return json({ code: 'not_found', message: text }, 404)
+    }) as typeof fetch
+    const api = new DingTalkFileApi({
+      clientId: 'client-id',
+      clientSecret: TEST_CLIENT_SECRET,
+      fetch: redirectingFetch,
+      apiBaseUrl: 'https://api.example',
+    })
+    await expect(api.downloadMessageFile({ downloadCode: 'dc-redirect', robotCode: 'robot-1' }))
+      .rejects.toMatchObject({ code: 'dingtalk_inbound_download_host_not_allowed' })
+    expect(captured.some(item => item.url.includes('169.254.169.254'))).toBe(false)
+  })
+
   it('rejects untrusted inbound download hosts without leaking the signed URL', async () => {
     const fetcher = (async (url: string | URL | Request) => {
       const text = String(url)

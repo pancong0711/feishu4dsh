@@ -26,6 +26,9 @@ const DEFAULT_ALLOWED_DOWNLOAD_HOSTS: readonly string[] = [
   'alicdn.com',
 ]
 
+/** Maximum redirect hops followed for one signed inbound download URL. */
+const MAX_INBOUND_DOWNLOAD_REDIRECTS = 5
+
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pdf: 'application/pdf',
@@ -166,10 +169,15 @@ export class DingTalkFileApi {
         false,
       )
     }
-    if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
+    // DingTalk documents and returns http:// OSS signed download URLs for real
+    // tenants (the signature is scheme-independent and OSS serves both). Keep
+    // rejecting non-HTTP(S) schemes and embedded credentials, but do not reject
+    // a legitimate DingTalk-issued http URL; callers prefer an https upgrade
+    // and fall back to the original URL only when that attempt fails.
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '') {
       throw new DingTalkTransportError(
         'dingtalk_inbound_download_url_invalid',
-        'DingTalk inbound file download URL must be HTTPS without embedded credentials',
+        'DingTalk inbound file download URL must use HTTP(S) without embedded credentials',
         false,
       )
     }
@@ -184,6 +192,68 @@ export class DingTalkFileApi {
       )
     }
     return url
+  }
+
+  /**
+   * Build ordered download candidates for one signed URL.
+   *
+   * DingTalk returns http:// OSS URLs. Upgrade to https first (OSS buckets
+   * serve the same signed object over TLS); keep the original http URL as a
+   * fallback for buckets/tenants where TLS is unavailable. Non-http URLs are
+   * used as-is.
+   */
+  private downloadCandidates(url: URL): readonly URL[] {
+    if (url.protocol !== 'http:') return [url]
+    const upgraded = new URL(url.toString())
+    upgraded.protocol = 'https:'
+    if (upgraded.port === '80') upgraded.port = ''
+    return [upgraded, url]
+  }
+
+  /**
+   * GET one signed download URL while validating every redirect hop before it
+   * is requested. Redirects to untrusted hosts are rejected instead of being
+   * followed blindly by fetch.
+   */
+  private async fetchDownloadUrl(url: URL, signal: AbortSignal): Promise<Response> {
+    let current = url
+    for (let redirects = 0; ; redirects += 1) {
+      const response = await this.fetcher(current.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal,
+      })
+      if (response.status < 300 || response.status >= 400) return response
+      const location = response.headers.get('location')
+      await response.body?.cancel().catch(() => undefined)
+      if (location === null || location.trim() === '') {
+        throw new DingTalkTransportError(
+          'dingtalk_inbound_download_failed',
+          `DingTalk inbound file download redirect is missing a location (HTTP ${String(response.status)})`,
+          false,
+          response.status,
+        )
+      }
+      if (redirects >= MAX_INBOUND_DOWNLOAD_REDIRECTS) {
+        throw new DingTalkTransportError(
+          'dingtalk_inbound_download_failed',
+          `DingTalk inbound file download exceeded ${String(MAX_INBOUND_DOWNLOAD_REDIRECTS)} redirects`,
+          false,
+          response.status,
+        )
+      }
+      let next: URL
+      try {
+        next = new URL(location, current)
+      } catch {
+        throw new DingTalkTransportError(
+          'dingtalk_inbound_download_url_invalid',
+          'DingTalk inbound file download redirect location is invalid',
+          false,
+        )
+      }
+      current = this.validateDownloadUrl(next.toString())
+    }
   }
 
   private async readBoundedBody(response: Response, maxBytes: number): Promise<Buffer> {
@@ -311,43 +381,47 @@ export class DingTalkFileApi {
     const downloadSignal = input.signal === undefined
       ? downloadTimeout
       : AbortSignal.any([input.signal, downloadTimeout])
-    let fileResponse: Response
-    try {
-      fileResponse = await this.fetcher(url.toString(), {
-        method: 'GET',
-        redirect: 'follow',
-        signal: downloadSignal,
-      })
-    } catch (error) {
-      throw new DingTalkTransportError(
-        'dingtalk_inbound_download_failed',
-        `DingTalk inbound file download failed: ${safeErrorText(error)}`,
-        true,
-      )
+    let lastFailure: DingTalkTransportError | undefined
+    for (const candidate of this.downloadCandidates(url)) {
+      let fileResponse: Response
+      try {
+        fileResponse = await this.fetchDownloadUrl(candidate, downloadSignal)
+      } catch (error) {
+        lastFailure = error instanceof DingTalkTransportError
+          ? error
+          : new DingTalkTransportError(
+              'dingtalk_inbound_download_failed',
+              `DingTalk inbound file download failed: ${safeErrorText(error)}`,
+              true,
+            )
+        continue
+      }
+      if (!fileResponse.ok) {
+        await fileResponse.body?.cancel().catch(() => undefined)
+        lastFailure = new DingTalkTransportError(
+          'dingtalk_inbound_download_failed',
+          `DingTalk inbound file download failed: HTTP ${String(fileResponse.status)}`,
+          fileResponse.status === 429 || fileResponse.status >= 500,
+          fileResponse.status,
+        )
+        continue
+      }
+      try {
+        return await this.readBoundedBody(fileResponse, maxBytes)
+      } catch (error) {
+        if (error instanceof DingTalkTransportError) throw error
+        lastFailure = new DingTalkTransportError(
+          'dingtalk_inbound_download_failed',
+          `DingTalk inbound file download failed: ${safeErrorText(error)}`,
+          true,
+        )
+      }
     }
-    if (fileResponse.url !== '' && fileResponse.url !== url.toString()) {
-      // Re-check the final URL when fetch followed a redirect.
-      this.validateDownloadUrl(fileResponse.url)
-    }
-    if (!fileResponse.ok) {
-      await fileResponse.body?.cancel().catch(() => undefined)
-      throw new DingTalkTransportError(
-        'dingtalk_inbound_download_failed',
-        `DingTalk inbound file download failed: HTTP ${String(fileResponse.status)}`,
-        fileResponse.status === 429 || fileResponse.status >= 500,
-        fileResponse.status,
-      )
-    }
-    try {
-      return await this.readBoundedBody(fileResponse, maxBytes)
-    } catch (error) {
-      if (error instanceof DingTalkTransportError) throw error
-      throw new DingTalkTransportError(
-        'dingtalk_inbound_download_failed',
-        `DingTalk inbound file download failed: ${safeErrorText(error)}`,
-        true,
-      )
-    }
+    throw lastFailure ?? new DingTalkTransportError(
+      'dingtalk_inbound_download_failed',
+      'DingTalk inbound file download failed',
+      false,
+    )
   }
 
   private async apiAccessToken(): Promise<string> {

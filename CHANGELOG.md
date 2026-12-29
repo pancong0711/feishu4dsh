@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.31.2 (2026-12-29)
+
+**修复钉钉入站文件下载失败（真实 `http://` OSS 签名下载链接被硬性要求 HTTPS）**
+
+- **根因**：钉钉 `POST /v1.0/robot/messageFiles/download` 真实返回的 `downloadUrl` 是
+  `http://<bucket>.oss-*.aliyuncs.com/...` 签名链接（官方文档返回示例即为 `http://`），
+  `DingTalkFileApi.validateDownloadUrl()` 却硬性要求 `https:`，导致钉钉入站文件/图片/音视频
+  在下载阶段必报 `dingtalk_inbound_download_url_invalid`；纯文本与出站文件不受影响。
+- **修复**：
+  - 接受 HTTP(S) 签名链接（仍拒绝其它 scheme 与内嵌凭据），继续执行 host 白名单；
+    `http://` 先升级 `https://` 下载，升级失败才回退原 `http://` 链接；
+  - 改为手动跟随重定向并逐跳校验 host 白名单，避免重定向绕过 SSRF 边界；
+  - 入站 `robotCode` 缺失时按 `DINGTALK_ROBOT_CODE` → `DINGTALK_CLIENT_ID`（AppKey）回退；
+  - `docs/TROUBLESHOOTING.md` / `docs/CONFIG.md` 补充排障说明与钉钉群聊不支持收文件的平台限制。
+- **测试**：新增 `http://` OSS 链接升级 HTTPS、HTTPS 失败回退 HTTP、非法 scheme/凭据、重定向到
+  非白名单 host、`robotCode` clientId 回退以及真实 Stream 回调 + `DingTalkFileApi` + SHE 网关
+  的端到端回归。
+- 验证：`tsc -b` ✓；Vitest **67 files / 710 tests** ✓；去敏快照门禁通过。
+
 ## 0.31.1 (2026-12-28)
 
 **修复钉钉 `card.outbound` 能力广告误报**

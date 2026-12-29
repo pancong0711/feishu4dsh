@@ -396,8 +396,10 @@ companion 托管时只传 env 文件路径；connector 前台运行，关闭 PWA
 |---|---|---|
 | 收不到用户发的文件/图片，或用户只收到占位符 | connector 版本过旧 / 未收到媒体回调 | 升级到含钉钉入站附件的版本；确认钉钉应用已订阅机器人消息回调且机器人具备消息文件读取/下载权限 |
 | `当前 @she/client 不支持入站附件上传` | connector 内真实 `@she/client` 低于 0.1.5 | 升级 connector 到 0.29.0+，确认安装包内 `@she/client` 为 0.1.5；`--version` 与启动日志核对 |
-| `dingtalk_inbound_robot_code_missing` | 入站回调未携带 `robotCode`，且未配置 `DINGTALK_ROBOT_CODE` | 在 env 文件配置 `DINGTALK_ROBOT_CODE` 并重启 |
+| `dingtalk_inbound_robot_code_missing` | 入站回调未携带 `robotCode`，且未配置 `DINGTALK_ROBOT_CODE`，clientId 也为空 | 在 env 文件配置 `DINGTALK_ROBOT_CODE` 并重启；企业内部应用机器人未配置时会回退使用 `DINGTALK_CLIENT_ID`（AppKey） |
 | `dingtalk_inbound_download_host_not_allowed` | 钉钉返回的签名下载 URL host 不在白名单 | 确认是钉钉官方域名（默认 `dingtalk.com,aliyuncs.com,alicdn.com`）；如企业使用其它官方域，仅将其加入 `DINGTALK_ALLOWED_DOWNLOAD_HOSTS`，不要放开任意 host 或关闭 HTTPS |
+| `dingtalk_inbound_download_url_invalid`（且钉钉返回 `http://...aliyuncs.com/...`） | 旧版把钉钉真实返回的 `http://` OSS 签名下载链接硬性判为非法 | 升级到包含该修复的 connector；修复后优先把 `http://` 升级为 HTTPS 下载，HTTPS 失败才回退原 `http://` 链接，并继续校验 host 白名单、拒绝内嵌凭据与非法重定向 |
+| 群聊发文件后 agent 完全收不到、也没有错误提示 | 钉钉官方限制：群聊 @ 机器人不支持接收文件/语音/视频，仅人与机器人单聊支持文件 | 让用户在与机器人的单聊中发送文件；这不是 connector 可绕过的限制 |
 | `dingtalk_inbound_file_too_large` / 超单文件/总量/数量上限 | 超过 `DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_*` | 调整 connector 上限并同步 SHE `SHE_ATTACHMENT_MAX_BYTES`；默认两侧均为 10 MiB |
 | `dingtalk_inbound_download_failed` | `downloadCode` 过期（消息过旧/重启后恢复 spool）、缺少机器人文件下载权限、网络问题 | 让用户重新发送文件；检查应用权限、网络与 connector 日志中的上游 code/message |
 | 上传失败（`invalid_request`/超时/401/403/413/500） | 同飞书：SHE 限额、token、connectorId 绑定或网络 | 保留错误中的 code/message；核对 SHE token 权限与两侧限额 |

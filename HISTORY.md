@@ -17,6 +17,7 @@
 
 | 版本 | 日期 | 主题 |
 |---|---|---|
+| 0.31.2 | 2026-12-29 | **钉钉入站 HTTP 签名下载链接修复**：接受 HTTP(S) 签名下载 URL，`http://` 优先升级 HTTPS、失败回退原链接，重定向手动逐跳校验 host 白名单；`robotCode` 缺省回退 `DINGTALK_CLIENT_ID`（AppKey）；67 files / 710 tests |
 | 0.31.1 | 2026-12-28 | **钉钉 `card.outbound` 能力广告修复**：通用 `CardRenderIntent` 与 `TOPIC_CARD` 回调未实现前不声明 `card.outbound`，避免 SHE 在钉钉启用不可点击的交互式选择器；任务进度 AI Card 仍通过 `canUpdateTaskProgress` 与 `extensions.dingtalk.card='ai-card'` 工作；67 files / 706 tests |
 | 0.31.0 | 2026-12-28 | **钉钉 AI 卡片实时执行过程**：AI Card OpenAPI 客户端（createAndDeliver/update、QPS 退避、正文裁剪）、SHE 受理回执与单卡状态刷新、DSH 流式卡片、卡片失败自动回退文本摘要、摘要预算/默认节流调整；67 files / 705 tests |
 | 0.30.2 | 2026-12-27 | **飞书话题/卡片可靠性与钉钉过程摘要**：话题目标缺 `replyTo.messageId` fail-closed + 完整诊断；普通卡片目标持久化（Memory/File）、重启/512 淘汰恢复、未知卡片拒绝降级；钉钉文本通道去重+throttle 过程摘要与 Worker 归属，新增 Worker 展示配置；66 files / 685 tests |

@@ -253,7 +253,8 @@ feishu4dsh-gateway
 
 | feishu4dsh | @she/protocol | @she/client | gateway protocol | 备注 |
 |---|---|---|---|---|
-| 0.31.1 | 0.1.4 | 0.1.6 | `gateway.v1` | 当前；SHE `v0.1.6-packages.1`；不声明 `card.outbound`（通用卡片/回调未实现），任务过程 AI Card 保留 |
+| 0.31.2 | 0.1.4 | 0.1.6 | `gateway.v1` | 当前；SHE `v0.1.6-packages.1`；钉钉入站 HTTP(S) 签名下载（HTTPS 优先/失败回退）与 `robotCode` AppKey 回退；不声明 `card.outbound`，任务过程 AI Card 保留 |
+| 0.31.1 | 0.1.4 | 0.1.6 | `gateway.v1` | 已取代；不声明 `card.outbound`（通用卡片/回调未实现），任务过程 AI Card 保留 |
 | 0.31.0 | 0.1.4 | 0.1.6 | `gateway.v1` | 已取代；钉钉 AI Card 受理回执/状态卡/DSH 流式刷新与文本自动降级（含 `card.outbound` 误报） |
 | 0.30.2 | 0.1.4 | 0.1.6 | `gateway.v1` | 已取代；SHE `v0.1.6-packages.1`；飞书话题回复锚点 fail-closed、普通卡片目标持久化、钉钉 throttle 过程摘要、Worker 展示配置 |
 | 0.30.1 | 0.1.4 | 0.1.6 | `gateway.v1` | 已取代；A2 目标路由/任务树、canonical `TaskTerminalEnvelope` helper、状态卡身份与 Worker 默认只更新状态卡；artifact 身份/Origin fail-closed |
@@ -335,7 +336,7 @@ dingtalk4dsh-gateway --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `DINGTALK_CLIENT_ID` / `DINGTALK_CLIENT_SECRET` | — | 必填；只保存在 connector 进程 |
-| `DINGTALK_ROBOT_CODE` | — | 机器人 code；出站文件与入站媒体下载需要它，或使用 Stream 入站 payload 自带 robotCode |
+| `DINGTALK_ROBOT_CODE` | — | 机器人 code；出站文件、入站媒体下载与 AI 卡片投放使用，或使用 Stream 入站 payload 自带 robotCode；缺省回退 AppKey（`DINGTALK_CLIENT_ID`） |
 | `DINGTALK_CONNECTOR_ID` | `dingtalk4dsh` | 稳定 connector 实例 id |
 | `DINGTALK_INSTANCE_LABEL` | — | 状态展示标签 |
 | `DINGTALK_REQUIRE_MENTION` | `true` | 群聊是否必须 @ 机器人 |
@@ -353,7 +354,7 @@ dingtalk4dsh-gateway --env-file ~/.config/dingtalk4dsh/dingtalk4dsh.env
 | `DINGTALK4DSH_CARD_STREAM_INTERVAL_MS` | `1000` | DSH 流式卡片刷新间隔（>=200，平台建议 >=800） |
 | `DINGTALK4DSH_WORKER_TASK_DISPLAY` | `summary-only` | `summary-only` / `visible`；Worker 最终正文/文件是否独立发送；过程摘要始终带 Worker 归属 |
 | `DINGTALK4DSH_TASK_STATE_DIR` | cursor 同目录 `tasks/` | TaskFoldState 持久化目录 |
-| `DINGTALK_ALLOWED_DOWNLOAD_HOSTS` | `dingtalk.com,aliyuncs.com,alicdn.com` | 机器人签名下载 URL 的 host 白名单，逗号分隔；校验 HTTPS 且拒绝内嵌凭据 |
+| `DINGTALK_ALLOWED_DOWNLOAD_HOSTS` | `dingtalk.com,aliyuncs.com,alicdn.com` | 机器人签名下载 URL 的 host 白名单，逗号分隔；仅允许 HTTP(S) 且拒绝内嵌凭据，`http://` 优先升级 HTTPS |
 | `DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_BYTES` | `10485760`（10 MiB） | 单个入站媒体下载上限；与 SHE `SHE_ATTACHMENT_MAX_BYTES` 对齐 |
 | `DINGTALK4DSH_MAX_INBOUND_ATTACHMENT_TOTAL_BYTES` | `20971520`（20 MiB） | 单条消息所有入站附件总字节上限 |
 | `DINGTALK4DSH_MAX_INBOUND_ATTACHMENTS` | `10` | 单条消息最多处理的资源数 |
@@ -382,7 +383,13 @@ RenderIntent 时返回可读文本或明确错误，不静默丢弃。`sessionWe
 - `normalizeDingTalkRobotMessage()` 支持 `file`、`picture`/`image`、`audio`、`video` 和
   `richText` 回调，生成可读占位文本与有序 `resources`；`downloadCode` 作为不透明 `fileKey`；
 - 下载通过企业机器人 `POST /v1.0/robot/messageFiles/download`（`robotCode` + access token）
-  获取签名 URL 并流式读取；强制 HTTPS、host 白名单与 `maxBytes` 上限，签名 URL 不写日志/状态；
+  获取签名 URL 并流式读取；钉钉真实返回的 `downloadUrl` 可能是
+  `http://*.oss-*.aliyuncs.com/...` 签名链接，因此优先升级为 HTTPS 下载、失败时回退原
+  `http://` 链接；每一步（含重定向）都校验 host 白名单、拒绝内嵌凭据，执行 `maxBytes`
+  上限，签名 URL 不写日志/状态；
+- `robotCode` 解析顺序：入站 payload `robotCode` → `DINGTALK_ROBOT_CODE` → `DINGTALK_CLIENT_ID`
+  （企业内部应用机器人 AppKey，与官方 SDK 一致）；
+- 钉钉官方限制：群聊 @ 机器人不支持接收文件/语音/视频，仅人与机器人单聊支持文件；
 - `resources` 随入站消息写入 0600 spool；SHE gateway 复用共享附件管线上传 SHE
   `/v1/attachments` 并把 `AttachmentRef[]` 放入 message/command 事件；DSH 通过
   `DingTalkDshPort` 映射 `resources` 并实现 `downloadResource()`；

@@ -420,6 +420,95 @@ describe('DingTalk SHE gateway inbound attachments', () => {
     await gateway.stop()
   })
 
+  it('downloads a real http OSS downloadUrl from a Stream file callback end-to-end', async () => {
+    class FakeSdkClient {
+      static last: FakeSdkClient | undefined
+      readonly callbacks = new Map<string, (message: { headers: { messageId: string; topic?: string }; data: string }) => void>()
+      readonly acks: string[] = []
+      connected = false
+      reconnecting = false
+      constructor(readonly options: Record<string, unknown>) { FakeSdkClient.last = this }
+      registerCallbackListener(topic: string, callback: (message: { headers: { messageId: string; topic?: string }; data: string }) => void): this {
+        this.callbacks.set(topic, callback)
+        return this
+      }
+      async connect(): Promise<void> { this.connected = true }
+      disconnect(): void { this.connected = false }
+      socketCallBackResponse(messageId: string): void { this.acks.push(messageId) }
+      emit(payload: unknown, messageId = 'downstream-http-file'): void {
+        this.callbacks.get('/robot')?.({
+          headers: { messageId, topic: '/robot' },
+          data: JSON.stringify(payload),
+        })
+      }
+    }
+    const requests: string[] = []
+    const jsonBody = (body: unknown): Response => new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      const text = String(url)
+      requests.push(`${init?.method ?? 'GET'} ${text}`)
+      if (text.endsWith('/v1.0/oauth2/accessToken')) return jsonBody({ accessToken: 'api-token', expireIn: 7_200 })
+      if (text.endsWith('/v1.0/robot/messageFiles/download')) {
+        return jsonBody({
+          downloadUrl: 'http://bucket.oss-cn-zhangjiakou.aliyuncs.com/yundisk0/file.zip?Expires=1&Signature=sig',
+        })
+      }
+      if (text.startsWith('https://bucket.oss-cn-zhangjiakou.aliyuncs.com/')) {
+        return new Response(Buffer.from(ZIP), {
+          status: 200,
+          headers: { 'content-length': String(ZIP.byteLength) },
+        })
+      }
+      return new Response(JSON.stringify({ code: 'not_found' }), { status: 404 })
+    }) as typeof fetch
+    const she = fakeClient()
+    const transport = new DingTalkStreamTransport({
+      clientId: 'id',
+      clientSecret: 'secret',
+      robotCode: 'robot-config',
+      fetch: fetcher,
+      loadSdk: () => ({
+        DWClient: FakeSdkClient as unknown as new (options: { clientId: string; clientSecret: string; debug?: boolean }) => never,
+        TOPIC_ROBOT: '/robot',
+      }) as never,
+    })
+    const spool = memorySpool()
+    const gateway = new DingTalkSheGateway({
+      config: config(),
+      version: 'test',
+      report: () => undefined,
+      transport,
+      inboundSpool: spool.spool,
+      createClient: async () => she.client,
+    })
+    await expect(gateway.start()).resolves.toMatchObject({ ok: true, state: 'ready' })
+    FakeSdkClient.last?.emit({
+      msgtype: 'file',
+      msgId: 'msg-stream-http-file',
+      conversationId: 'cid-stream',
+      conversationType: '1',
+      senderStaffId: 'staff-1',
+      robotCode: 'robot-stream',
+      content: JSON.stringify({ downloadCode: 'dc-http', fileName: 'project.zip' }),
+      sessionWebhook: 'https://oapi.dingtalk.com/robot/send?access_token=redacted',
+    })
+    await waitFor(() => she.messages.length === 1)
+    expect(requests).toContain('POST https://api.dingtalk.com/v1.0/oauth2/accessToken')
+    expect(requests).toContain('POST https://api.dingtalk.com/v1.0/robot/messageFiles/download')
+    expect(requests).toContain('GET https://bucket.oss-cn-zhangjiakou.aliyuncs.com/yundisk0/file.zip?Expires=1&Signature=sig')
+    expect(she.uploads[0]).toMatchObject({ fileName: 'project.zip', mediaType: 'application/zip' })
+    expect(Buffer.from(she.uploads[0]!.bytes).equals(ZIP)).toBe(true)
+    expect(she.messages[0]).toMatchObject({
+      text: '<file key="dc-http" name="project.zip"/>',
+      attachments: [{ fileName: 'project.zip', mediaType: 'application/zip' }],
+    })
+    await waitFor(() => spool.entries.size === 0)
+    await gateway.stop()
+  })
+
   it('uploads resources attached to slash commands', async () => {
     const she = fakeClient()
     const { transport, gateway } = await startGateway(she.client)

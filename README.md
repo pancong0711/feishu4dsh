@@ -116,6 +116,9 @@ feishu4dsh-gateway
 - 普通文本 → SHE `GatewayMessageEvent`，直接进入 SHE；
 - SHE 顶层 `approval` 事件 → 飞书权限/任务执行审批卡；按钮只提交 canonical once option，
   点击后按真实 `feishu:<open_id>` actor 调用 resolve/cancel（配置 HMAC 密钥时签名）；
+- 0.31.2：修复钉钉入站文件下载——真实 `http://` OSS 签名链接不再被 HTTPS-only 校验拒绝；
+  优先升级 HTTPS 下载、失败回退原 HTTP，重定向改为手动逐跳校验 host 白名单；入站 `robotCode`
+  缺省回退 `DINGTALK_CLIENT_ID`（AppKey）；
 - 0.31.1：修正钉钉能力广告——通用卡片渲染与 `TOPIC_CARD` 回调实现前不声明 `card.outbound`，
   避免 SHE 在钉钉启用不可点击的交互式选择器；任务过程 AI 卡片（受理回执、SHE 状态卡、
   DSH 流式刷新、失败自动回退文本摘要）保持不变；保持 dsh `0.2.1-rc.2` / `0.3.0-rc.2`

@@ -806,8 +806,14 @@ export class DingTalkStreamTransport implements DingTalkTransport {
         false,
       )
     }
-    const robotCode = options.robotCode ?? this.options.robotCode
-    if (robotCode === undefined || robotCode.trim() === '') {
+    // Prefer the robotCode carried by the inbound message, then the explicit
+    // DINGTALK_ROBOT_CODE config. Internal-app robots use their AppKey
+    // (clientId) as robotCode (the official DingTalk SDKs do the same), so use
+    // it as the final fallback instead of failing when callbacks omit it.
+    const robotCode = [options.robotCode, this.options.robotCode, this.options.clientId]
+      .map(value => (typeof value === 'string' ? value.trim() : ''))
+      .find(value => value !== '')
+    if (robotCode === undefined) {
       throw new DingTalkTransportError(
         'dingtalk_inbound_robot_code_missing',
         'DingTalk robotCode is required to download inbound files; configure DINGTALK_ROBOT_CODE or use the inbound message payload robotCode',

@@ -1,6 +1,6 @@
 # feishu4dsh / SHE 兼容矩阵
 
-> 更新：2026-12-28 ｜ 当前连接器版本：`0.31.1`
+> 更新：2026-12-29 ｜ 当前连接器版本：`0.31.2`
 > 机器可读声明：[`compatibility.json`](../compatibility.json)
 
 ## 1. 发布与依赖固定
@@ -41,6 +41,10 @@ tarball；发布快照同时提供 `compatibility.json` 与 `SHA256SUMS-feishu4d
 > `card.outbound`，任务进度 AI Card 仍通过 `canUpdateTaskProgress` 与
 > `extensions.dingtalk.card='ai-card'` 工作。
 
+> 2026-12-29：`0.31.2` 修复钉钉入站文件下载：真实 `downloadUrl` 为 `http://*.oss-*.aliyuncs.com/...`
+> 时不再被旧版 HTTPS-only 校验拒绝，改为优先升级 HTTPS、失败回退原 HTTP；重定向改为手动逐跳校验
+> host 白名单；入站 `robotCode` 缺失时回退 `DINGTALK_CLIENT_ID`（AppKey）。
+
 发布包必须由 `scripts/pack-connector-release.sh` 生成：先 `tsc -b` 产出 `lib/`，再
 `npm pack`；`SHA256SUMS` 只允许写 tarball basename，禁止写入宿主
 临时绝对路径。
@@ -49,7 +53,8 @@ tarball；发布快照同时提供 `compatibility.json` 与 `SHA256SUMS-feishu4d
 
 | feishu4dsh | `@she/client` | `@she/protocol` | gateway protocol | SHE packages release | 状态 / 能力 |
 |---|---|---|---|---|---|
-| `0.31.1` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 当前；不声明 `card.outbound`（通用卡片/回调未实现），任务进度 AI Card 保留 |
+| `0.31.2` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 当前；钉钉入站 HTTP(S) 签名下载（HTTPS 优先/失败回退）与 `robotCode` AppKey 回退；不声明 `card.outbound`，任务进度 AI Card 保留 |
+| `0.31.1` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 已取代；不声明 `card.outbound`（通用卡片/回调未实现），任务进度 AI Card 保留 |
 | `0.31.0` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 已取代；钉钉 AI Card 受理回执、SHE 状态卡单卡刷新、DSH 流式卡片、失败自动回退文本摘要；含 `card.outbound` 误报 |
 | `0.30.2` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 已取代；飞书话题回复锚点 fail-closed、普通卡片目标持久化与安全降级、钉钉 throttle 过程摘要、Worker 展示配置 |
 | `0.30.1` | `0.1.6` | `0.1.4` | `gateway.v1` | `v0.1.6-packages.1` | 已取代；SHE packages pin 升级、canonical `TaskTerminalEnvelope` helper、Task Origin 冲突 fail-closed、artifact 身份/Origin 与 artifact-first Worker 回归 |
@@ -64,7 +69,7 @@ tarball；发布快照同时提供 `compatibility.json` 与 `SHA256SUMS-feishu4d
 
 ## 3. SHE control-plane 契约
 
-`0.31.1` 使用 SHE packages `v0.1.6-packages.1`（`@she/client 0.1.6` / `@she/protocol 0.1.4`；
+`0.31.2` 使用 SHE packages `v0.1.6-packages.1`（`@she/client 0.1.6` / `@she/protocol 0.1.4`；
 任务身份、Terminal helper、共享工作区与 Sandbox 事务类型同步到该发布集）。连接器依赖：
 
 - `gateway.v1` handshake / health / snapshot / NDJSON events；
@@ -142,13 +147,13 @@ SHE 侧本轮变更（sandbox 内 dsh `0.2.2-rc.5 → 0.3.0-rc.2`、下线 `dsh-
 | 目标路由 A2 | ✅ 已实现 | `taskTargets → conversationTargets → 任务树 → 唯一无冲突 topic 回退`；多窗口/无 connectorId PWA fail-closed + 诊断 |
 | 任务身份/终态 E1 | ✅ 已实现 | `TaskFoldState` schema-1 加法字段；`terminalEnvelope` 优先 + 同格式 fallback；状态卡/fallback 含完整 taskId |
 | Worker 子任务 E2 | ✅ 已实现 | 默认 `summary-only` 抑制 standalone 正文/artifact；显式 visible 时带 `Worker:` 归属；事件/artifact 幂等 |
-| 跨平台回归 | ✅ 通过 | Feishu + DingTalk 共享 runtime/task-fold；67 files / 706 tests |
-| 新 packages pin | ✅ 已升级 | `0.30.1/0.30.2/0.31.0/0.31.1` pin 到 SHE `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`），`package.json` / `pnpm-workspace.yaml` / `pnpm-lock.yaml` / `compatibility.json` 一致 |
+| 跨平台回归 | ✅ 通过 | Feishu + DingTalk 共享 runtime/task-fold；67 files / 710 tests |
+| 新 packages pin | ✅ 已升级 | `0.30.1/0.30.2/0.31.0/0.31.1/0.31.2` pin 到 SHE `v0.1.6-packages.1`（`@she/protocol 0.1.4` / `@she/client 0.1.6`），`package.json` / `pnpm-workspace.yaml` / `pnpm-lock.yaml` / `compatibility.json` 一致 |
 
 ## 6. 验证边界
 
 - `tsc -b`：通过；
-- Vitest：**67 files / 706 tests**（0.31.1；含 A2 目标路由、E1/E2 终态渲染、canonical protocol helper 门禁、artifact 身份/Origin、话题锚点 fail-closed、卡片目标持久化、钉钉 AI Card 状态卡/回执/DSH 流式/文本降级，以及 `card.outbound` 能力广告诚实性回归）；
+- Vitest：**67 files / 710 tests**（0.31.2；含 A2 目标路由、E1/E2 终态渲染、canonical protocol helper 门禁、artifact 身份/Origin、话题锚点 fail-closed、卡片目标持久化、钉钉入站 HTTP(S) 下载/重定向校验、钉钉 AI Card 状态卡/回执/DSH 流式/文本降级，以及 `card.outbound` 能力广告诚实性回归）；
 - **boot 级门禁**：`bash scripts/boot-smoke.sh`（用已安装宿主自身的 `composeEntries` 复现真实组合，断言无抛错的代际表达式、无可挂载的 `list_agents` 行、`not found` 类告警 ≤1）；已并入 `publish-snapshot.sh check`。
 - approval 专项使用 SHE 公开 approval fixtures 与真实 UDS HMAC header 兼容回归；
 - 真实 Feishu App + SHE control plane + agent runtime 联调仍需在两侧发布环境中执行；
@@ -301,3 +306,15 @@ feishu4dsh-tool-subagent-list-agents (…): disabled expression failed: cannot g
   `CardRenderIntent` 断言只调用 `sendText`、不调用 `sendCard`；SHE 卡片模式集成测试断言
   `gateway.status().capabilities` 不含 `card.outbound`。
 - 验证：`tsc -b` ✓；Vitest **67 files / 706 tests** ✓；去敏快照门禁通过。
+
+## 13. 0.31.2 钉钉入站 HTTP 签名下载链接修复（2026-12-29）
+
+- **根因**：钉钉 `POST /v1.0/robot/messageFiles/download` 真实返回的 `downloadUrl` 为
+  `http://*.oss-*.aliyuncs.com/...` 签名链接，旧版 `validateDownloadUrl()` 硬性要求 `https:`，
+  导致入站文件在下载阶段即报 `dingtalk_inbound_download_url_invalid`。
+- **修复**：接受 HTTP(S) 签名链接（仍拒绝其它 scheme、内嵌凭据与白名单外 host）；`http://`
+  优先升级为 HTTPS，失败才回退原链接；重定向改为 `redirect: 'manual'` 最多 5 跳并逐跳校验；
+  入站 `robotCode` 解析顺序为 payload → `DINGTALK_ROBOT_CODE` → `DINGTALK_CLIENT_ID`。
+- **测试**：新增 HTTP→HTTPS 升级、HTTPS 失败回退 HTTP、非法 scheme/凭据/重定向 SSRF、
+  `robotCode` 回退及真实 Stream 回调端到端下载回归。
+- 验证：`tsc -b` ✓；Vitest **67 files / 710 tests** ✓；去敏快照门禁通过。
